@@ -56,5 +56,17 @@ final class MDA_Purchase_Credit_Service {
  }
  public static function credit_notes_for_return(int $returnId):array {$q=MDA_Database::connection()->prepare('SELECT * FROM mda_supplier_credit_notes WHERE return_id=:id');$q->execute(array(':id'=>$returnId));return $q->fetchAll();}
  public static function refunds_for_credit_note(int $creditNoteId):array {$q=MDA_Database::connection()->prepare('SELECT * FROM mda_purchase_refunds WHERE credit_note_id=:id ORDER BY id');$q->execute(array(':id'=>$creditNoteId));return $q->fetchAll();}
+ public static function for_purchase(int $purchaseId):array {
+  if($purchaseId<1)return array();
+  $q=MDA_Database::connection()->prepare("SELECT r.id AS return_id,r.return_number,r.document_date AS return_date,r.total_minor AS return_total_minor,r.currency_code,c.id AS credit_note_id,c.credit_note_number,c.amount_minor AS credit_note_amount_minor,c.document_date AS credit_note_date,COALESCE((SELECT SUM(f.amount_minor) FROM mda_purchase_refunds f WHERE f.credit_note_id=c.id),0) AS refunded_minor FROM mda_purchase_returns r LEFT JOIN mda_supplier_credit_notes c ON c.return_id=r.id WHERE r.purchase_id=:purchase AND r.status='posted' ORDER BY r.id DESC");
+  $q->execute(array(':purchase'=>$purchaseId));
+  return $q->fetchAll();
+ }
+ public static function refunds_for_purchase(int $purchaseId):array {
+  if($purchaseId<1)return array();
+  $q=MDA_Database::connection()->prepare("SELECT f.id,f.credit_note_id,f.amount_minor,f.payment_date,f.payment_method,f.accounting_document_id,a.account_code,a.account_name,d.document_number AS accounting_document_number FROM mda_purchase_refunds f JOIN mda_accounts a ON a.id=f.cash_account_id JOIN mda_documents d ON d.id=f.accounting_document_id WHERE f.purchase_id=:purchase ORDER BY f.id DESC");
+  $q->execute(array(':purchase'=>$purchaseId));
+  return $q->fetchAll();
+ }
  private static function validateDate(string $date):void {$parsed=DateTimeImmutable::createFromFormat('!Y-m-d',$date);if(!$parsed||$parsed->format('Y-m-d')!==$date)throw new InvalidArgumentException('تاریخ معتبر نیست.');}
 }

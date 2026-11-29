@@ -115,4 +115,27 @@ if ($unbalanced !== 0 || (int) $db->query("SELECT COUNT(*) FROM mda_documents WH
     throw new RuntimeException('Supplier refund journal documents are missing or unbalanced.');
 }
 
-echo "OK: supplier credit-note valuation, idempotency, refund limits, cash/bank validation, closed periods, atomic rollback, balanced journals and append-only history passed.\n";
+$creditRows = MDA_Purchase_Credit_Service::for_purchase($purchaseId);
+if (count($creditRows) !== 2) {
+    throw new RuntimeException('Purchase-level supplier credit-note read model omitted a posted return.');
+}
+$creditRowsByReturn = array();
+foreach ($creditRows as $creditRow) {
+    $creditRowsByReturn[(int) $creditRow['return_id']] = $creditRow;
+}
+if ((int) $creditRowsByReturn[$returnId2]['credit_note_amount_minor'] !== 150
+    || (int) $creditRowsByReturn[$returnId2]['refunded_minor'] !== 150
+    || (int) $creditRowsByReturn[$returnId1]['credit_note_amount_minor'] !== 50
+    || (int) $creditRowsByReturn[$returnId1]['refunded_minor'] !== 50) {
+    throw new RuntimeException('Purchase-level credit-note read model returned incorrect note or refund balances.');
+}
+$refundHistory = MDA_Purchase_Credit_Service::refunds_for_purchase($purchaseId);
+if (count($refundHistory) !== 2
+    || empty($refundHistory[0]['accounting_document_number'])
+    || empty($refundHistory[0]['account_code'])
+    || count(MDA_Purchase_Credit_Service::for_purchase(999999)) !== 0
+    || count(MDA_Purchase_Credit_Service::refunds_for_purchase(999999)) !== 0) {
+    throw new RuntimeException('Purchase-level supplier refund history is incomplete or leaked rows across purchases.');
+}
+
+echo "OK: supplier credit-note valuation, idempotency, refund limits, cash/bank validation, closed periods, atomic rollback, balanced journals, append-only history and purchase-level admin read models passed.\n";
