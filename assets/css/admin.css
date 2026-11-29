@@ -258,3 +258,410 @@ body.mda-admin #wpbody-content .mda-grid>.mda-card:nth-child(n+5){animation-dela
 	body.mda-admin #wpbody-content .form-table th{width:auto;padding-bottom:4px}
 }
 @media(prefers-reduced-motion:reduce){body.mda-admin *,body.mda-admin *::before,body.mda-admin *::after{animation:none!important;transition:none!important}}
+
+/* =========================================================================
+ * Full-width refinement — dashboard and all accounting screens.
+ * Keep the WP admin chrome intact; remove the old narrow content rail and
+ * give every card a consistent, generous rhythm at desktop and mobile sizes.
+ * ========================================================================= */
+body.mda-admin #wpcontent {
+	padding-right: 20px;
+	box-sizing: border-box;
+}
+body.mda-admin #wpbody-content {
+	box-sizing: border-box;
+	width: 100%;
+	min-width: 0;
+}
+body.mda-admin #wpbody-content > .wrap {
+	width: auto !important;
+	max-width: none !important;
+	margin: 22px 20px 40px !important;
+	padding: 0 !important;
+	box-sizing: border-box;
+}
+body.mda-admin #wpbody-content .mda-shell,
+body.mda-admin #wpbody-content .mda-help {
+	width: auto !important;
+	max-width: none !important;
+	margin-right: 20px !important;
+	margin-left: 20px !important;
+	box-sizing: border-box;
+}
+body.mda-admin #wpbody-content .mda-shell {
+	padding: 20px 26px;
+	border-radius: 20px;
+}
+body.mda-admin #wpbody-content .mda-help {
+	align-items: center;
+	gap: 16px;
+	padding: 18px 24px;
+	border-radius: 16px;
+	min-height: 0;
+}
+body.mda-admin #wpbody-content .mda-help__icon {
+	width: 44px;
+	height: 44px;
+	border-radius: 14px;
+}
+body.mda-admin #wpbody-content .mda-help__body {
+	padding: 2px 0;
+}
+body.mda-admin #wpbody-content .mda-help__body > p {
+	font-size: 13px;
+	line-height: 2.05;
+	margin: 0;
+}
+body.mda-admin #wpbody-content .mda-help dl {
+	margin-top: 14px;
+	padding: 16px 18px;
+	gap: 12px 22px;
+}
+body.mda-admin #wpbody-content .mda-dashboard {
+	width: auto;
+	max-width: none;
+	margin-top: 22px;
+}
+body.mda-admin #wpbody-content .mda-hero {
+	padding: 38px 42px;
+	margin-bottom: 26px;
+	border-radius: 22px;
+}
+body.mda-admin #wpbody-content .mda-hero__row {
+	align-items: center;
+	gap: 28px;
+}
+body.mda-admin #wpbody-content .mda-hero h2 {
+	font-size: clamp(22px, 2vw, 28px);
+	line-height: 1.65;
+}
+body.mda-admin #wpbody-content .mda-grid,
+body.mda-admin #wpbody-content .mda-grid-2,
+body.mda-admin #wpbody-content .mda-grid-3,
+body.mda-admin #wpbody-content .mda-grid.mda-grid-3 {
+	width: 100%;
+	min-width: 0;
+	align-items: stretch;
+	gap: 20px;
+	margin-bottom: 24px;
+}
+body.mda-admin #wpbody-content .mda-grid-3,
+body.mda-admin #wpbody-content .mda-grid.mda-grid-3 {
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+body.mda-admin #wpbody-content .mda-grid-2 {
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+body.mda-admin #wpbody-content .mda-grid > .mda-card,
+body.mda-admin #wpbody-content .mda-grid-2 > .mda-card,
+body.mda-admin #wpbody-content .mda-grid-3 > .mda-card {
+	width: 100%;
+	min-width: 0;
+	height: 100%;
+	box-sizing: border-box;
+}
+body.mda-admin #wpbody-content .mda-card {
+	padding: 26px;
+	border-radius: 18px;
+}
+body.mda-admin #wpbody-content .mda-kpi {
+	min-height: 118px;
+	align-items: center;
+	gap: 18px;
+	padding: 24px 26px;
+}
+body.mda-admin #wpbody-content .mda-kpi__value {
+	font-size: clamp(18px, 1.55vw, 24px);
+	line-height: 1.55;
+}
+body.mda-admin #wpbody-content a.mda-action {
+	min-height: 132px;
+	align-items: center;
+	gap: 18px;
+	padding: 24px 26px;
+}
+body.mda-admin #wpbody-content .mda-action__body {
+	flex: 1;
+	min-width: 0;
+}
+body.mda-admin #wpbody-content .mda-action__body strong {
+	line-height: 1.8;
+	margin-bottom: 6px;
+}
+body.mda-admin #wpbody-content .mda-action__body span {
+	line-height: 2;
+}
+body.mda-admin #wpbody-content .mda-card__head {
+	margin-bottom: 20px;
+	padding-bottom: 14px;
+	border-bottom: 1px solid var(--mda-line);
+}
+body.mda-admin #wpbody-content .mda-section-title {
+	margin: 30px 0 16px;
+}
+body.mda-admin #wpbody-content .mda-list li {
+	gap: 16px;
+	padding: 14px 0;
+	line-height: 1.9;
+}
+@media (max-width: 1200px) {
+	body.mda-admin #wpbody-content .mda-grid-3,
+	body.mda-admin #wpbody-content .mda-grid.mda-grid-3 {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+	body.mda-admin #wpbody-content .mda-shell,
+	body.mda-admin #wpbody-content .mda-help {
+		margin-right: 14px !important;
+		margin-left: 14px !important;
+	}
+}
+@media (max-width: 782px) {
+	body.mda-admin #wpcontent { padding-right: 10px; }
+	body.mda-admin #wpbody-content > .wrap {
+		margin: 16px 10px 28px !important;
+	}
+	body.mda-admin #wpbody-content .mda-shell,
+	body.mda-admin #wpbody-content .mda-help {
+		margin: 12px 10px 0 !important;
+		padding: 16px;
+	}
+	body.mda-admin #wpbody-content .mda-grid-2,
+	body.mda-admin #wpbody-content .mda-grid-3,
+	body.mda-admin #wpbody-content .mda-grid.mda-grid-3 {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	body.mda-admin #wpbody-content .mda-card,
+	body.mda-admin #wpbody-content .mda-kpi,
+	body.mda-admin #wpbody-content a.mda-action {
+		padding: 20px;
+	}
+	body.mda-admin #wpbody-content .mda-hero { padding: 26px 22px; }
+	body.mda-admin #wpbody-content .mda-help { align-items: flex-start; }
+}
+@media (max-width: 480px) {
+	body.mda-admin #wpbody-content .mda-help { gap: 10px; }
+	body.mda-admin #wpbody-content .mda-help__icon { width: 36px; height: 36px; }
+	body.mda-admin #wpbody-content .mda-hero__cta { width: 100%; }
+	body.mda-admin #wpbody-content .mda-hero__cta a { flex: 1 1 auto; justify-content: center; }
+}
+
+/* =========================================================================
+ * Visual consistency pass: controls, action rows, cards and data panels.
+ * A single rhythm across all accounting pages; no changes to business logic.
+ * ========================================================================= */
+body.mda-admin #wpbody-content {
+	--mda-control-height: 42px;
+	--mda-control-radius: 11px;
+	--mda-control-gap: 10px;
+}
+body.mda-admin #wpbody-content .button,
+body.mda-admin #wpbody-content button,
+body.mda-admin #wpbody-content input[type="submit"],
+body.mda-admin #wpbody-content input[type="button"],
+body.mda-admin #wpbody-content input[type="reset"],
+body.mda-admin #wpbody-content a.mda-action-button,
+body.mda-admin #wpbody-content .mda-btn {
+	box-sizing: border-box;
+	min-height: var(--mda-control-height);
+	padding: 9px 17px;
+	border-radius: var(--mda-control-radius);
+	font-family: inherit;
+	font-size: 13px;
+	font-weight: 700;
+	line-height: 1.5;
+	letter-spacing: 0;
+	vertical-align: middle;
+}
+body.mda-admin #wpbody-content .button,
+body.mda-admin #wpbody-content button,
+body.mda-admin #wpbody-content input[type="submit"],
+body.mda-admin #wpbody-content input[type="button"],
+body.mda-admin #wpbody-content input[type="reset"] {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	white-space: normal;
+	text-align: center;
+}
+body.mda-admin #wpbody-content .button-primary,
+body.mda-admin #wpbody-content input[type="submit"],
+body.mda-admin #wpbody-content button.button-primary {
+	border: 1px solid transparent;
+	background: linear-gradient(135deg, var(--mda-primary-2), var(--mda-primary));
+	color: #fff;
+	box-shadow: 0 5px 14px rgba(143, 23, 72, .16);
+}
+body.mda-admin #wpbody-content .button-secondary,
+body.mda-admin #wpbody-content .button:not(.button-primary) {
+	border: 1px solid var(--mda-line-2);
+	background: #fff;
+	color: var(--mda-ink);
+	box-shadow: 0 1px 2px rgba(24, 20, 48, .03);
+}
+body.mda-admin #wpbody-content .button:hover,
+body.mda-admin #wpbody-content button:hover,
+body.mda-admin #wpbody-content input[type="submit"]:hover,
+body.mda-admin #wpbody-content input[type="button"]:hover {
+	filter: brightness(.985);
+	transform: translateY(-1px);
+}
+body.mda-admin #wpbody-content .button:focus-visible,
+body.mda-admin #wpbody-content button:focus-visible,
+body.mda-admin #wpbody-content input[type="submit"]:focus-visible,
+body.mda-admin #wpbody-content input[type="button"]:focus-visible,
+body.mda-admin #wpbody-content a:focus-visible {
+	outline: 3px solid rgba(194, 24, 91, .22);
+	outline-offset: 2px;
+}
+body.mda-admin #wpbody-content .button:disabled,
+body.mda-admin #wpbody-content button:disabled,
+body.mda-admin #wpbody-content input:disabled {
+	cursor: not-allowed;
+	opacity: .58;
+	transform: none;
+	box-shadow: none;
+}
+body.mda-admin #wpbody-content .button-small,
+body.mda-admin #wpbody-content .button.button-small {
+	min-height: 34px;
+	padding: 6px 12px;
+	font-size: 12px;
+}
+body.mda-admin #wpbody-content .mda-page-toolbar,
+body.mda-admin #wpbody-content .mda-actions,
+body.mda-admin #wpbody-content .mda-form-actions,
+body.mda-admin #wpbody-content .submit,
+body.mda-admin #wpbody-content .tablenav .actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--mda-control-gap);
+}
+body.mda-admin #wpbody-content .mda-page-toolbar > *,
+body.mda-admin #wpbody-content .mda-actions > *,
+body.mda-admin #wpbody-content .mda-form-actions > * {
+	margin: 0;
+}
+body.mda-admin #wpbody-content .mda-card,
+body.mda-admin #wpbody-content .mda-help,
+body.mda-admin #wpbody-content .mda-shell,
+body.mda-admin #wpbody-content .mda-table-wrap {
+	box-sizing: border-box;
+}
+body.mda-admin #wpbody-content .mda-grid,
+body.mda-admin #wpbody-content .mda-grid-2,
+body.mda-admin #wpbody-content .mda-grid-3 {
+	align-items: stretch;
+}
+body.mda-admin #wpbody-content .mda-grid > *,
+body.mda-admin #wpbody-content .mda-grid-2 > *,
+body.mda-admin #wpbody-content .mda-grid-3 > * {
+	min-width: 0;
+	box-sizing: border-box;
+}
+body.mda-admin #wpbody-content .mda-card > h2:first-child,
+body.mda-admin #wpbody-content .mda-card > h3:first-child,
+body.mda-admin #wpbody-content .mda-card__head {
+	margin-top: 0;
+}
+body.mda-admin #wpbody-content .mda-card__head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+}
+body.mda-admin #wpbody-content .mda-fields {
+	align-items: start;
+}
+body.mda-admin #wpbody-content .mda-fields > label,
+body.mda-admin #wpbody-content .mda-field {
+	min-width: 0;
+	line-height: 1.8;
+}
+body.mda-admin #wpbody-content .mda-fields > label > input:not([type="checkbox"]):not([type="radio"]),
+body.mda-admin #wpbody-content .mda-fields > label > select,
+body.mda-admin #wpbody-content .mda-field > input,
+body.mda-admin #wpbody-content .mda-field > select,
+body.mda-admin #wpbody-content .mda-field > textarea {
+	width: 100%;
+	max-width: 100%;
+	box-sizing: border-box;
+}
+body.mda-admin #wpbody-content .widefat td .button + .button,
+body.mda-admin #wpbody-content .widefat td form + form {
+	margin-inline-start: 6px;
+}
+body.mda-admin #wpbody-content .mda-kpi,
+body.mda-admin #wpbody-content a.mda-action {
+	box-sizing: border-box;
+	min-width: 0;
+}
+body.mda-admin #wpbody-content a.mda-action {
+	justify-content: flex-start;
+}
+body.mda-admin #wpbody-content a.mda-action .mda-action__body {
+	text-align: right;
+}
+body.mda-admin #wpbody-content .mda-shell__tabs,
+body.mda-admin #wpbody-content .mda-shell__sub,
+body.mda-admin #wpbody-content .mda-shell__quick {
+	align-items: center;
+	gap: 8px;
+}
+body.mda-admin #wpbody-content .mda-shell__tab,
+body.mda-admin #wpbody-content .mda-shell__pill,
+body.mda-admin #wpbody-content .mda-shell__quick a {
+	min-height: 38px;
+	box-sizing: border-box;
+	justify-content: center;
+}
+body.mda-admin #wpbody-content .mda-hero__cta {
+	align-items: center;
+}
+body.mda-admin #wpbody-content .mda-hero__cta a {
+	min-height: 44px;
+	min-width: 132px;
+	box-sizing: border-box;
+	justify-content: center;
+}
+body.mda-admin #wpbody-content .mda-table-wrap,
+body.mda-admin #wpbody-content table.widefat {
+	max-width: 100%;
+}
+body.mda-admin #wpbody-content .mda-table-wrap {
+	overflow-x: auto;
+	-webkit-overflow-scrolling: touch;
+}
+@media (max-width: 782px) {
+	body.mda-admin #wpbody-content {
+		--mda-control-height: 40px;
+		--mda-control-gap: 8px;
+	}
+	body.mda-admin #wpbody-content .mda-page-toolbar,
+	body.mda-admin #wpbody-content .mda-actions,
+	body.mda-admin #wpbody-content .mda-form-actions {
+		align-items: stretch;
+	}
+	body.mda-admin #wpbody-content .mda-page-toolbar > .button,
+	body.mda-admin #wpbody-content .mda-actions > .button,
+	body.mda-admin #wpbody-content .mda-form-actions > .button {
+		flex: 1 1 auto;
+	}
+	body.mda-admin #wpbody-content .mda-card {
+		padding: 20px;
+	}
+	body.mda-admin #wpbody-content .mda-hero__cta a {
+		min-width: 0;
+		flex: 1 1 140px;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	body.mda-admin #wpbody-content .button,
+	body.mda-admin #wpbody-content button,
+	body.mda-admin #wpbody-content a {
+		transition: none;
+		transform: none;
+	}
+}
