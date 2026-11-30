@@ -23,12 +23,32 @@ $cash=(int)$db->query("SELECT id FROM mda_accounts WHERE account_code='1110'")->
 $db->prepare("INSERT INTO mda_documents (document_number,document_type,document_status,idempotency_key,payload_hash,currency_code,document_date,created_at,posted_at) VALUES ('TEST-OPENING-CASH','opening','posted','test-opening-cash-001','test-hash','IRR','2026-11-16',:n,:n)")->execute(array(':n'=>$now));$opening=(int)$db->lastInsertId();
 $openEntry=$db->prepare('INSERT INTO mda_journal_entries (document_id,entry_number,account_id,debit_minor,credit_minor,memo,created_at) VALUES (:doc,:n,:account,:debit,:credit,:memo,:now)');
 $openEntry->execute(array(':doc'=>$opening,':n'=>1,':account'=>$cash,':debit'=>1000,':credit'=>0,':memo'=>'Test opening cash',':now'=>$now));$openEntry->execute(array(':doc'=>$opening,':n'=>2,':account'=>$equity,':debit'=>0,':credit'=>1000,':memo'=>'Test opening equity',':now'=>$now));
+$editableDraft=MDA_Purchase_Service::create_draft(array('supplier_party_id'=>1,'warehouse_id'=>$warehouse,'document_date'=>'2026-11-16','currency_code'=>'IRR','idempotency_key'=>'test-editable-purchase-001','lines'=>array(array('product_id'=>78,'variation_id'=>0,'product_name_snapshot'=>'Original draft product','sku_snapshot'=>'SKU-78','quantity_scaled'=>1000000,'quantity_scale'=>1000000,'unit_cost_minor'=>50)),'ancillary_costs'=>array(array('cost_code'=>'shipping','description'=>'Original inbound shipping','amount_minor'=>10)),'notes'=>'Original draft'));
+$editableBefore=MDA_Purchase_Service::get($editableDraft);$editableExpectedHash=(string)$editableBefore['payload_hash'];
+$editableData=array('supplier_party_id'=>1,'warehouse_id'=>$warehouse,'document_date'=>'2026-11-17','currency_code'=>'IRR','lines'=>array(array('product_id'=>79,'variation_id'=>0,'product_name_snapshot'=>'Updated draft product','sku_snapshot'=>'SKU-79','quantity_scaled'=>2000000,'quantity_scale'=>1000000,'unit_cost_minor'=>60)),'ancillary_costs'=>array(array('cost_code'=>'shipping','description'=>'Updated inbound shipping','amount_minor'=>30)),'notes'=>'Updated draft notes');
+$db->exec("CREATE TRIGGER test_fail_draft_edit_line BEFORE INSERT ON mda_purchase_lines WHEN NEW.product_id=79 BEGIN SELECT RAISE(ABORT,'forced draft edit failure'); END");
+$draftEditRolledBack=false;try{MDA_Purchase_Service::update_draft($editableDraft,$editableData,$editableExpectedHash);}catch(PDOException $expected){$draftEditRolledBack=true;}
+$db->exec('DROP TRIGGER test_fail_draft_edit_line');
+$afterFailedDraftEdit=MDA_Purchase_Service::get($editableDraft);
+if(!$draftEditRolledBack||(string)$afterFailedDraftEdit['payload_hash']!==$editableExpectedHash||(int)$afterFailedDraftEdit['total_minor']!==60||(int)$afterFailedDraftEdit['lines'][0]['product_id']!==78||(int)$afterFailedDraftEdit['ancillary_costs'][0]['amount_minor']!==10)throw new RuntimeException('Failed draft edit did not atomically preserve the original header, lines and ancillary costs.');
+$draftEdit=MDA_Purchase_Service::update_draft($editableDraft,$editableData,$editableExpectedHash);$updatedEditable=MDA_Purchase_Service::get($editableDraft);
+if(!empty($draftEdit['duplicate'])||(int)$draftEdit['total_minor']!==150||(int)$updatedEditable['subtotal_minor']!==120||(int)$updatedEditable['ancillary_cost_minor']!==30||(int)$updatedEditable['total_minor']!==150||count($updatedEditable['lines'])!==1||(int)$updatedEditable['lines'][0]['product_id']!==79||(int)$updatedEditable['lines'][0]['quantity_scaled']!==2000000||(int)$updatedEditable['lines'][0]['line_total_minor']!==120||count($updatedEditable['ancillary_costs'])!==1||(int)$updatedEditable['ancillary_costs'][0]['amount_minor']!==30||$updatedEditable['notes']!=='Updated draft notes')throw new RuntimeException('Draft edit did not replace the purchase lines, ancillary costs and totals correctly.');
+$duplicateDraftEdit=MDA_Purchase_Service::update_draft($editableDraft,$editableData,$editableExpectedHash);
+if(empty($duplicateDraftEdit['duplicate'])||(int)$db->query("SELECT COUNT(*) FROM mda_purchase_lines WHERE purchase_id=".(int)$editableDraft)->fetchColumn()!==1||(int)$db->query("SELECT COUNT(*) FROM mda_purchase_ancillary_costs WHERE purchase_id=".(int)$editableDraft)->fetchColumn()!==1)throw new RuntimeException('Repeating the same draft edit was not idempotent.');
+$staleDraftData=$editableData;$staleDraftData['notes']='Stale overwrite';
+$staleDraftRejected=false;try{MDA_Purchase_Service::update_draft($editableDraft,$staleDraftData,$editableExpectedHash);}catch(RuntimeException $expected){$staleDraftRejected=true;}
+if(!$staleDraftRejected||MDA_Purchase_Service::get($editableDraft)['notes']!=='Updated draft notes')throw new RuntimeException('A stale draft edit overwrote a newer revision.');
+
 $draft=MDA_Purchase_Service::create_draft(array(
  'supplier_party_id'=>1,'warehouse_id'=>$warehouse,'document_date'=>'2026-11-16','currency_code'=>'IRR','idempotency_key'=>'test-purchase-draft-001',
  'lines'=>array(array('product_id'=>77,'variation_id'=>0,'product_name_snapshot'=>'Test product','sku_snapshot'=>'SKU-77','quantity_scaled'=>2000000,'quantity_scale'=>1000000,'unit_cost_minor'=>100)),
  'ancillary_costs'=>array(array('cost_code'=>'shipping','description'=>'Inbound shipping','amount_minor'=>20))
 ));
 $posted=MDA_Purchase_Service::post($draft,100,$cash,'cash','test-purchase-payment-001');
+$postedPurchase=MDA_Purchase_Service::get($draft);$postedPayloadHash=(string)$postedPurchase['payload_hash'];$postedStockBefore=(int)$db->query("SELECT COALESCE(SUM(quantity_scaled),0) FROM mda_inventory_movements WHERE product_id=77")->fetchColumn();
+$postedDraftEditRejected=false;try{MDA_Purchase_Service::update_draft($draft,$editableData,$postedPayloadHash);}catch(RuntimeException $expected){$postedDraftEditRejected=true;}
+if(!$postedDraftEditRejected||(string)MDA_Purchase_Service::get($draft)['payload_hash']!==$postedPayloadHash||(int)$db->query("SELECT COALESCE(SUM(quantity_scaled),0) FROM mda_inventory_movements WHERE product_id=77")->fetchColumn()!==$postedStockBefore)throw new RuntimeException('A posted purchase was editable or its stock evidence changed.');
+
 if($posted['total_minor']!==220||$posted['paid_minor']!==100||$posted['payable_minor']!==120)throw new RuntimeException('Purchase totals or supplier payable are incorrect.');
 $stock=(int)$db->query("SELECT SUM(quantity_scaled) FROM mda_inventory_movements WHERE product_id=77")->fetchColumn();
 if($stock!==2000000)throw new RuntimeException('Purchase receipt did not increase stock.');

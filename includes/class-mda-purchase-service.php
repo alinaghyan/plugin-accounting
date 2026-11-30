@@ -7,15 +7,15 @@ defined( 'ABSPATH' ) || exit;
  * price history and the supplier/cash journal in the same SQLite transaction.
  */
 final class MDA_Purchase_Service {
- public static function create_draft(array $data): int {
+ private static function normalize_draft_data(array $data): array {
   $supplier=(int)($data['supplier_party_id']??0);$warehouse=(int)($data['warehouse_id']??0);
   $date=(string)($data['document_date']??current_time('Y-m-d'));$currency=strtoupper((string)($data['currency_code']??'IRR'));
-  $key=trim((string)($data['idempotency_key']??''));
   $dateObj=DateTimeImmutable::createFromFormat('!Y-m-d',$date);
-  if($supplier<1||$warehouse<1||!$dateObj||$dateObj->format('Y-m-d')!==$date||!preg_match('/^[A-Z]{3}$/',$currency)||strlen($key)<8||strlen($key)>191)throw new InvalidArgumentException('اطلاعات سربرگ فاکتور خرید معتبر نیست.');
+  if($supplier<1||$warehouse<1||!$dateObj||$dateObj->format('Y-m-d')!==$date||!preg_match('/^[A-Z]{3}$/',$currency))throw new InvalidArgumentException('اطلاعات سربرگ فاکتور خرید معتبر نیست.');
   $lines=$data['lines']??array();if(!is_array($lines)||count($lines)<1||count($lines)>200)throw new InvalidArgumentException('فاکتور باید حداقل یک و حداکثر ۲۰۰ ردیف کالا داشته باشد.');
   $clean=array();$subtotal=0;
   foreach(array_values($lines) as $i=>$line){
+   if(!is_array($line))throw new InvalidArgumentException('ساختار یکی از ردیف‌های خرید معتبر نیست.');
    $product=(int)($line['product_id']??0);$variation=(int)($line['variation_id']??0);$qty=$line['quantity_scaled']??null;$qscale=(int)($line['quantity_scale']??1000000);$unit=$line['unit_cost_minor']??null;
    if($product<1||$variation<0||!is_int($qty)||$qty<1||$qscale<1||$qscale>1000000000||!is_int($unit)||$unit<0)throw new InvalidArgumentException('شناسه کالا، مقدار، مقیاس یا قیمت خرید یکی از ردیف‌ها معتبر نیست.');
    $lineTotal=self::mulDivRound($qty,$unit,$qscale);$subtotal=self::safeAdd($subtotal,$lineTotal);
@@ -26,25 +26,65 @@ final class MDA_Purchase_Service {
   }
   $ancillary=$data['ancillary_costs']??array();if(!is_array($ancillary)||count($ancillary)>50)throw new InvalidArgumentException('تعداد هزینه‌های جانبی معتبر نیست.');
   $costRows=array();$ancillaryTotal=0;
-  foreach($ancillary as $cost){$amount=$cost['amount_minor']??null;$code=sanitize_key((string)($cost['cost_code']??'other'));$desc=trim(sanitize_text_field((string)($cost['description']??'')));if(!is_int($amount)||$amount<0||''===$desc)throw new InvalidArgumentException('شرح و مبلغ هزینه جانبی معتبر نیست.');$ancillaryTotal=self::safeAdd($ancillaryTotal,$amount);$costRows[]=array('cost_code'=>$code,'description'=>$desc,'amount_minor'=>$amount);}
-  $total=self::safeAdd($subtotal,$ancillaryTotal);$notes=isset($data['notes'])?sanitize_textarea_field((string)$data['notes']):null;$now=gmdate('Y-m-d H:i:s');$payloadHash=hash('sha256',wp_json_encode(array($supplier,$warehouse,$date,$currency,$clean,$costRows,$notes)));
-  return MDA_Database::transaction(static function(PDO $db)use($supplier,$warehouse,$date,$currency,$key,$clean,$costRows,$subtotal,$ancillaryTotal,$total,$notes,$now,$payloadHash):int{
+  foreach($ancillary as $cost){
+   if(!is_array($cost))throw new InvalidArgumentException('ساختار یکی از هزینه‌های جانبی معتبر نیست.');
+   $amount=$cost['amount_minor']??null;$code=sanitize_key((string)($cost['cost_code']??'other'));$desc=trim(sanitize_text_field((string)($cost['description']??'')));
+   if(!is_int($amount)||$amount<0||''===$desc)throw new InvalidArgumentException('شرح و مبلغ هزینه جانبی معتبر نیست.');
+   $ancillaryTotal=self::safeAdd($ancillaryTotal,$amount);$costRows[]=array('cost_code'=>$code,'description'=>$desc,'amount_minor'=>$amount);
+  }
+  $total=self::safeAdd($subtotal,$ancillaryTotal);$notes=isset($data['notes'])?sanitize_textarea_field((string)$data['notes']):null;
+  $payloadHash=hash('sha256',wp_json_encode(array($supplier,$warehouse,$date,$currency,$clean,$costRows,$notes)));
+  return array('supplier_party_id'=>$supplier,'warehouse_id'=>$warehouse,'document_date'=>$date,'currency_code'=>$currency,'lines'=>$clean,'ancillary_costs'=>$costRows,'subtotal_minor'=>$subtotal,'ancillary_cost_minor'=>$ancillaryTotal,'total_minor'=>$total,'notes'=>$notes,'payload_hash'=>$payloadHash);
+ }
+
+ public static function create_draft(array $data): int {
+  $key=trim((string)($data['idempotency_key']??''));
+  if(strlen($key)<8||strlen($key)>191)throw new InvalidArgumentException('اطلاعات سربرگ فاکتور خرید معتبر نیست.');
+  $draft=self::normalize_draft_data($data);$now=gmdate('Y-m-d H:i:s');
+  return MDA_Database::transaction(static function(PDO $db)use($key,$draft,$now):int{
    $old=$db->prepare('SELECT id,payload_hash FROM mda_purchase_documents WHERE idempotency_key=:key');$old->execute(array(':key'=>$key));$existing=$old->fetch();
-   if($existing){if(!hash_equals((string)$existing['payload_hash'],$payloadHash))throw new RuntimeException('کلید یکتا برای فاکتور دیگری استفاده شده است.');return (int)$existing['id'];}
-   $party=$db->prepare("SELECT 1 FROM mda_parties p JOIN mda_party_roles r ON r.party_id=p.id AND r.role_key='supplier' WHERE p.id=:id AND p.is_active=1 AND p.archived_at IS NULL");$party->execute(array(':id'=>$supplier));if(!$party->fetchColumn())throw new InvalidArgumentException('تأمین‌کننده فعال معتبر انتخاب نشده است.');
-   $wh=$db->prepare('SELECT 1 FROM mda_warehouses WHERE id=:id AND is_active=1');$wh->execute(array(':id'=>$warehouse));if(!$wh->fetchColumn())throw new InvalidArgumentException('انبار مقصد معتبر نیست.');
+   if($existing){if(!hash_equals((string)$existing['payload_hash'],$draft['payload_hash']))throw new RuntimeException('کلید یکتا برای فاکتور دیگری استفاده شده است.');return (int)$existing['id'];}
+   $party=$db->prepare("SELECT 1 FROM mda_parties p JOIN mda_party_roles r ON r.party_id=p.id AND r.role_key='supplier' WHERE p.id=:id AND p.is_active=1 AND p.archived_at IS NULL");$party->execute(array(':id'=>$draft['supplier_party_id']));if(!$party->fetchColumn())throw new InvalidArgumentException('تأمین‌کننده فعال معتبر انتخاب نشده است.');
+   $wh=$db->prepare('SELECT 1 FROM mda_warehouses WHERE id=:id AND is_active=1');$wh->execute(array(':id'=>$draft['warehouse_id']));if(!$wh->fetchColumn())throw new InvalidArgumentException('انبار مقصد معتبر نیست.');
    $number='PUR-'.gmdate('Ymd').'-'.strtoupper(bin2hex(random_bytes(4)));
    $q=$db->prepare("INSERT INTO mda_purchase_documents (document_number,supplier_party_id,warehouse_id,document_status,document_date,currency_code,subtotal_minor,ancillary_cost_minor,total_minor,idempotency_key,payload_hash,notes,created_by,created_at) VALUES (:number,:supplier,:warehouse,'draft',:date,:currency,:subtotal,:ancillary,:total,:key,:hash,:notes,:user,:now)");
-   $q->execute(array(':number'=>$number,':supplier'=>$supplier,':warehouse'=>$warehouse,':date'=>$date,':currency'=>$currency,':subtotal'=>$subtotal,':ancillary'=>$ancillaryTotal,':total'=>$total,':key'=>$key,':hash'=>$payloadHash,':notes'=>$notes,':user'=>get_current_user_id()?:null,':now'=>$now));
+   $q->execute(array(':number'=>$number,':supplier'=>$draft['supplier_party_id'],':warehouse'=>$draft['warehouse_id'],':date'=>$draft['document_date'],':currency'=>$draft['currency_code'],':subtotal'=>$draft['subtotal_minor'],':ancillary'=>$draft['ancillary_cost_minor'],':total'=>$draft['total_minor'],':key'=>$key,':hash'=>$draft['payload_hash'],':notes'=>$draft['notes'],':user'=>get_current_user_id()?:null,':now'=>$now));
    $purchase=(int)$db->lastInsertId();
    $li=$db->prepare('INSERT INTO mda_purchase_lines (purchase_id,line_number,product_id,variation_id,product_name_snapshot,sku_snapshot,quantity_scaled,quantity_scale,unit_cost_minor,line_total_minor,created_at) VALUES (:purchase,:line,:product,:variation,:name,:sku,:qty,:scale,:unit,:total,:now)');
-   foreach($clean as $line)$li->execute(array(':purchase'=>$purchase,':line'=>$line['line_number'],':product'=>$line['product_id'],':variation'=>$line['variation_id'],':name'=>$line['product_name_snapshot'],':sku'=>$line['sku_snapshot'],':qty'=>$line['quantity_scaled'],':scale'=>$line['quantity_scale'],':unit'=>$line['unit_cost_minor'],':total'=>$line['line_total_minor'],':now'=>$now));
+   foreach($draft['lines'] as $line)$li->execute(array(':purchase'=>$purchase,':line'=>$line['line_number'],':product'=>$line['product_id'],':variation'=>$line['variation_id'],':name'=>$line['product_name_snapshot'],':sku'=>$line['sku_snapshot'],':qty'=>$line['quantity_scaled'],':scale'=>$line['quantity_scale'],':unit'=>$line['unit_cost_minor'],':total'=>$line['line_total_minor'],':now'=>$now));
    $ci=$db->prepare('INSERT INTO mda_purchase_ancillary_costs (purchase_id,cost_code,description,amount_minor,created_at) VALUES (:purchase,:code,:description,:amount,:now)');
-   foreach($costRows as $cost)$ci->execute(array(':purchase'=>$purchase,':code'=>$cost['cost_code'],':description'=>$cost['description'],':amount'=>$cost['amount_minor'],':now'=>$now));
+   foreach($draft['ancillary_costs'] as $cost)$ci->execute(array(':purchase'=>$purchase,':code'=>$cost['cost_code'],':description'=>$cost['description'],':amount'=>$cost['amount_minor'],':now'=>$now));
    return $purchase;
   });
  }
 
+ public static function update_draft(int $purchaseId,array $data,string $expectedPayloadHash): array {
+  if($purchaseId<1||!preg_match('/^[a-f0-9]{64}$/D',$expectedPayloadHash))throw new InvalidArgumentException('شناسه یا نسخه پیش‌نویس خرید معتبر نیست.');
+  $draft=self::normalize_draft_data($data);$now=gmdate('Y-m-d H:i:s');
+  return MDA_Database::transaction(static function(PDO $db)use($purchaseId,$draft,$expectedPayloadHash,$now):array{
+   $q=$db->prepare('SELECT * FROM mda_purchase_documents WHERE id=:id');$q->execute(array(':id'=>$purchaseId));$current=$q->fetch();
+   if(!$current)throw new RuntimeException('فاکتور خرید پیدا نشد.');
+   if('draft'!==$current['document_status'])throw new RuntimeException('فقط پیش‌نویس خرید قابل ویرایش است؛ سند قطعی باید با سند اصلاحی تغییر کند.');
+   if(hash_equals((string)$current['payload_hash'],$draft['payload_hash']))return array('purchase_id'=>$purchaseId,'duplicate'=>true,'payload_hash'=>$draft['payload_hash'],'total_minor'=>$draft['total_minor']);
+   if(!hash_equals((string)$current['payload_hash'],$expectedPayloadHash))throw new RuntimeException('پیش‌نویس خرید از زمان بازشدن تغییر کرده است؛ صفحه را تازه‌سازی کنید.');
+   $party=$db->prepare("SELECT 1 FROM mda_parties p JOIN mda_party_roles r ON r.party_id=p.id AND r.role_key='supplier' WHERE p.id=:id AND p.is_active=1 AND p.archived_at IS NULL");$party->execute(array(':id'=>$draft['supplier_party_id']));if(!$party->fetchColumn())throw new InvalidArgumentException('تأمین‌کننده فعال معتبر انتخاب نشده است.');
+   $wh=$db->prepare('SELECT 1 FROM mda_warehouses WHERE id=:id AND is_active=1');$wh->execute(array(':id'=>$draft['warehouse_id']));if(!$wh->fetchColumn())throw new InvalidArgumentException('انبار مقصد معتبر نیست.');
+   $before=wp_json_encode(array('payload_hash'=>$current['payload_hash'],'supplier_party_id'=>(int)$current['supplier_party_id'],'warehouse_id'=>(int)$current['warehouse_id'],'document_date'=>$current['document_date'],'currency_code'=>$current['currency_code'],'total_minor'=>(int)$current['total_minor'],'notes'=>$current['notes']));
+   $after=wp_json_encode(array('payload_hash'=>$draft['payload_hash'],'supplier_party_id'=>$draft['supplier_party_id'],'warehouse_id'=>$draft['warehouse_id'],'document_date'=>$draft['document_date'],'currency_code'=>$draft['currency_code'],'total_minor'=>$draft['total_minor'],'notes'=>$draft['notes']));
+   $update=$db->prepare("UPDATE mda_purchase_documents SET supplier_party_id=:supplier,warehouse_id=:warehouse,document_date=:date,currency_code=:currency,subtotal_minor=:subtotal,ancillary_cost_minor=:ancillary,total_minor=:total,payload_hash=:hash,notes=:notes WHERE id=:id AND document_status='draft' AND payload_hash=:expected");
+   $update->execute(array(':supplier'=>$draft['supplier_party_id'],':warehouse'=>$draft['warehouse_id'],':date'=>$draft['document_date'],':currency'=>$draft['currency_code'],':subtotal'=>$draft['subtotal_minor'],':ancillary'=>$draft['ancillary_cost_minor'],':total'=>$draft['total_minor'],':hash'=>$draft['payload_hash'],':notes'=>$draft['notes'],':id'=>$purchaseId,':expected'=>$expectedPayloadHash));
+   if(1!==$update->rowCount())throw new RuntimeException('پیش‌نویس خرید تغییر کرده یا دیگر قابل ویرایش نیست.');
+   $deleteLines=$db->prepare('DELETE FROM mda_purchase_lines WHERE purchase_id=:id');$deleteLines->execute(array(':id'=>$purchaseId));
+   $deleteCosts=$db->prepare('DELETE FROM mda_purchase_ancillary_costs WHERE purchase_id=:id');$deleteCosts->execute(array(':id'=>$purchaseId));
+   $li=$db->prepare('INSERT INTO mda_purchase_lines (purchase_id,line_number,product_id,variation_id,product_name_snapshot,sku_snapshot,quantity_scaled,quantity_scale,unit_cost_minor,line_total_minor,created_at) VALUES (:purchase,:line,:product,:variation,:name,:sku,:qty,:scale,:unit,:total,:now)');
+   foreach($draft['lines'] as $line)$li->execute(array(':purchase'=>$purchaseId,':line'=>$line['line_number'],':product'=>$line['product_id'],':variation'=>$line['variation_id'],':name'=>$line['product_name_snapshot'],':sku'=>$line['sku_snapshot'],':qty'=>$line['quantity_scaled'],':scale'=>$line['quantity_scale'],':unit'=>$line['unit_cost_minor'],':total'=>$line['line_total_minor'],':now'=>$now));
+   $ci=$db->prepare('INSERT INTO mda_purchase_ancillary_costs (purchase_id,cost_code,description,amount_minor,created_at) VALUES (:purchase,:code,:description,:amount,:now)');
+   foreach($draft['ancillary_costs'] as $cost)$ci->execute(array(':purchase'=>$purchaseId,':code'=>$cost['cost_code'],':description'=>$cost['description'],':amount'=>$cost['amount_minor'],':now'=>$now));
+   $audit=$db->prepare("INSERT INTO mda_audit_logs (user_id,action,object_type,object_id,before_json,after_json,created_at) VALUES (:user,'purchase_draft_updated','purchase',:id,:before,:after,:now)");
+   $audit->execute(array(':user'=>get_current_user_id()?:null,':id'=>(string)$purchaseId,':before'=>$before,':after'=>$after,':now'=>$now));
+   return array('purchase_id'=>$purchaseId,'duplicate'=>false,'payload_hash'=>$draft['payload_hash'],'total_minor'=>$draft['total_minor']);
+  });
+ }
  public static function post(int $purchaseId,int $paidMinor=0,int $cashAccountId=0,string $paymentMethod='cash',?string $paymentKey=null): array {
   $result=self::post_in_transaction($purchaseId,$paidMinor,$cashAccountId,$paymentMethod,$paymentKey);
   // Outside the SQLite transaction: other modules (e.g. last purchase price on products) react to a committed purchase.
@@ -108,7 +148,8 @@ final class MDA_Purchase_Service {
 
  public static function get(int $id): ?array {
   $q=MDA_Database::connection()->prepare('SELECT p.*,s.display_name AS supplier_name,w.warehouse_name FROM mda_purchase_documents p JOIN mda_parties s ON s.id=p.supplier_party_id JOIN mda_warehouses w ON w.id=p.warehouse_id WHERE p.id=:id');$q->execute(array(':id'=>$id));$doc=$q->fetch();if(!$doc)return null;
-  $l=MDA_Database::connection()->prepare('SELECT * FROM mda_purchase_lines WHERE purchase_id=:id ORDER BY line_number');$l->execute(array(':id'=>$id));$doc['lines']=$l->fetchAll();return $doc;
+  $l=MDA_Database::connection()->prepare('SELECT * FROM mda_purchase_lines WHERE purchase_id=:id ORDER BY line_number');$l->execute(array(':id'=>$id));$doc['lines']=$l->fetchAll();
+  $c=MDA_Database::connection()->prepare('SELECT * FROM mda_purchase_ancillary_costs WHERE purchase_id=:id ORDER BY id');$c->execute(array(':id'=>$id));$doc['ancillary_costs']=$c->fetchAll();return $doc;
  }
  public static function all(int $limit=100): array {return MDA_Database::connection()->query('SELECT p.id,p.document_number,p.document_date,p.document_status,p.total_minor,p.paid_minor,s.display_name AS supplier_name FROM mda_purchase_documents p JOIN mda_parties s ON s.id=p.supplier_party_id ORDER BY p.id DESC LIMIT '.max(1,min(500,$limit)))->fetchAll();}
  public static function price_history(int $productId,int $variationId=0,int $limit=100): array {$q=MDA_Database::connection()->prepare('SELECT h.*,p.document_number,s.display_name AS supplier_name FROM mda_purchase_price_history h JOIN mda_purchase_documents p ON p.id=h.purchase_id JOIN mda_parties s ON s.id=h.supplier_party_id WHERE h.product_id=:product AND h.variation_id=:variation ORDER BY h.recorded_at DESC,h.id DESC LIMIT :limit');$q->bindValue(':product',$productId,PDO::PARAM_INT);$q->bindValue(':variation',$variationId,PDO::PARAM_INT);$q->bindValue(':limit',max(1,min(300,$limit)),PDO::PARAM_INT);$q->execute();return $q->fetchAll();}
