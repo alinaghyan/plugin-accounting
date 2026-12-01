@@ -10,6 +10,7 @@ final class MDA_Admin {
   add_action('admin_post_mda_archive_party',array(__CLASS__,'archive_party'));
   add_action('admin_post_mda_save_account',array(__CLASS__,'save_account'));
   add_action('admin_post_mda_create_purchase',array(__CLASS__,'create_purchase'));
+  add_action('admin_post_mda_update_purchase_draft',array(__CLASS__,'update_purchase_draft'));
   add_action('admin_post_mda_post_purchase',array(__CLASS__,'post_purchase'));
   add_action('admin_post_mda_record_purchase_payment',array(__CLASS__,'record_purchase_payment'));
   add_action('admin_post_mda_post_purchase_return',array(__CLASS__,'post_purchase_return'));
@@ -182,6 +183,69 @@ final class MDA_Admin {
   wp_safe_redirect($url);exit;
  }
 
+ public static function update_purchase_draft(): void {
+  self::guard();
+  $idRaw=wp_unslash($_POST['purchase_id']??0);
+  if(!is_scalar($idRaw))wp_die(esc_html__('شناسه پیش‌نویس خرید معتبر نیست.','malidev-accounting'));
+  $id=absint($idRaw);
+  check_admin_referer('mda_update_purchase_draft_'.$id);
+  try {
+   $expectedRaw=wp_unslash($_POST['expected_payload_hash']??'');
+   if(!is_scalar($expectedRaw))throw new InvalidArgumentException('نسخه پیش‌نویس خرید معتبر نیست.');
+   $expectedHash=sanitize_text_field((string)$expectedRaw);
+   $rawLines=wp_unslash($_POST['lines']??array());
+   if(!is_array($rawLines))throw new InvalidArgumentException('ساختار ردیف‌های خرید معتبر نیست.');
+   $lines=array();
+   foreach($rawLines as $row){
+    if(!is_array($row))throw new InvalidArgumentException('ساختار یکی از ردیف‌های خرید معتبر نیست.');
+    $itemRaw=$row['item']??0;$quantityRaw=$row['quantity']??'';$unitRaw=$row['unit_cost_minor']??'';
+    if(!is_scalar($itemRaw)||!is_scalar($quantityRaw)||!is_scalar($unitRaw))throw new InvalidArgumentException('اطلاعات یکی از ردیف‌های خرید معتبر نیست.');
+    $item=absint($itemRaw);$quantityText=trim(MDA_Jalali::latin_digits((string)$quantityRaw));$unitText=trim(MDA_Jalali::latin_digits((string)$unitRaw));
+    if(!$item){if(''!==$quantityText||''!==$unitText)throw new InvalidArgumentException('برای هر ردیف دارای مقدار یا قیمت، کالا را انتخاب کنید.');continue;}
+    if(!function_exists('wc_get_product'))throw new RuntimeException('برای ویرایش ردیف کالا، ووکامرس باید فعال باشد.');
+    $picked=wc_get_product($item);
+    if(!$picked)throw new InvalidArgumentException('کالای انتخاب‌شده پیدا نشد.');
+    if($picked->is_type('variable'))throw new InvalidArgumentException('برای «'.$picked->get_name().'» باید تنوع مشخص را انتخاب کنید.');
+    $quantity=self::parse_quantity($quantityText);
+    $unitText=str_replace(array(',','٬',' '),'',$unitText);$unit=filter_var($unitText,FILTER_VALIDATE_INT);
+    if(false===$unit||$unit<0)throw new InvalidArgumentException('قیمت خرید باید عدد صحیح نامنفی به واحد خرد پول باشد.');
+    $isVariation=$picked->is_type('variation');$productId=$isVariation?(int)$picked->get_parent_id():$item;$variationId=$isVariation?$item:0;
+    if($productId<1)throw new InvalidArgumentException('محصول والد تنوع معتبر نیست.');
+    $lines[]=array('product_id'=>$productId,'variation_id'=>$variationId,'product_name_snapshot'=>$picked->get_name(),'sku_snapshot'=>$picked->get_sku(),'quantity_scaled'=>$quantity,'quantity_scale'=>1000000,'unit_cost_minor'=>(int)$unit);
+   }
+   $rawCosts=wp_unslash($_POST['ancillary_costs']??array());
+   if(!is_array($rawCosts))throw new InvalidArgumentException('ساختار هزینه‌های جانبی معتبر نیست.');
+   $costs=array();
+   foreach($rawCosts as $row){
+    if(!is_array($row))throw new InvalidArgumentException('ساختار یکی از هزینه‌های جانبی معتبر نیست.');
+    $codeRaw=$row['cost_code']??'other';$descriptionRaw=$row['description']??'';$amountRaw=$row['amount_minor']??'';
+    if(!is_scalar($codeRaw)||!is_scalar($descriptionRaw)||!is_scalar($amountRaw))throw new InvalidArgumentException('اطلاعات یکی از هزینه‌های جانبی معتبر نیست.');
+    $code=sanitize_key((string)$codeRaw);$description=trim(sanitize_text_field((string)$descriptionRaw));$amountText=trim(MDA_Jalali::latin_digits((string)$amountRaw));
+    $amountText=str_replace(array(',','٬',' '),'',$amountText);
+    if(''===$description&&''===$amountText)continue;
+    $amount=filter_var($amountText,FILTER_VALIDATE_INT);
+    if(false===$amount||$amount<0||''===$description)throw new InvalidArgumentException('شرح و مبلغ هزینه جانبی معتبر نیست.');
+    $costs[]=array('cost_code'=>$code?:'other','description'=>$description,'amount_minor'=>(int)$amount);
+   }
+   $supplierRaw=wp_unslash($_POST['supplier_party_id']??'');$warehouseRaw=wp_unslash($_POST['warehouse_id']??'');
+   $dateRaw=wp_unslash($_POST['document_date']??'');$currencyRaw=wp_unslash($_POST['currency_code']??'IRR');$notesRaw=wp_unslash($_POST['notes']??'');
+   if(!is_scalar($supplierRaw)||!is_scalar($warehouseRaw)||!is_scalar($dateRaw)||!is_scalar($currencyRaw)||!is_scalar($notesRaw))throw new InvalidArgumentException('اطلاعات سربرگ فاکتور خرید معتبر نیست.');
+   $result=MDA_Purchase_Service::update_draft($id,array(
+    'supplier_party_id'=>absint($supplierRaw),
+    'warehouse_id'=>absint($warehouseRaw),
+    'document_date'=>sanitize_text_field((string)$dateRaw),
+    'currency_code'=>sanitize_text_field((string)$currencyRaw),
+    'lines'=>$lines,
+    'ancillary_costs'=>$costs,
+    'notes'=>sanitize_textarea_field((string)$notesRaw)
+   ),$expectedHash);
+   $url=add_query_arg(array('page'=>'mda-purchases','purchase_id'=>$id,'mda_notice'=>!empty($result['duplicate'])?'purchase_draft_edit_duplicate':'purchase_draft_updated'),admin_url('admin.php'));
+  }catch(Throwable $e){
+   $url=add_query_arg(array('page'=>'mda-purchases','purchase_id'=>$id,'mda_error'=>rawurlencode($e->getMessage())),admin_url('admin.php'));
+  }
+  wp_safe_redirect($url);exit;
+ }
+
  public static function post_purchase(): void {
   self::guard();$id=absint($_POST['purchase_id']??0);check_admin_referer('mda_post_purchase_'.$id);
   try{$paid=filter_var((string)($_POST['paid_minor']??'0'),FILTER_VALIDATE_INT);if(false===$paid||$paid<0)throw new InvalidArgumentException('مبلغ پرداخت معتبر نیست.');
@@ -283,6 +347,7 @@ final class MDA_Admin {
   ?>
   <div class="wrap" dir="rtl"><h1>خرید و انبار</h1><?php self::notices(); ?>
   <p>ثبت خرید، رسید انبار، تاریخچه قیمت و میانگین موزون در زمان قطعی‌سازی انجام می‌شود. پرداخت‌های بعدی و مرجوعی نیز به‌صورت اسناد مستقل و غیرقابل‌ویرایش ثبت می‌شوند. مبالغ به ریال هستند.</p>
+  <?php if(!$draft): ?>
   <div style="background:#fff;padding:18px;max-width:1100px;margin:16px 0"><h2>ثبت پیش‌نویس فاکتور خرید</h2>
   <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>"><input type="hidden" name="action" value="mda_create_purchase"><?php wp_nonce_field('mda_create_purchase'); ?>
   <p><label>تأمین‌کننده <select name="supplier_party_id" required><option value="">انتخاب تأمین‌کننده</option><?php foreach($suppliers as $s): ?><option value="<?php echo (int)$s['id']; ?>"><?php echo esc_html($s['party_code'].' — '.$s['display_name']); ?></option><?php endforeach; ?></select></label>
@@ -295,10 +360,70 @@ final class MDA_Admin {
   <label>نوع هزینه <select name="ancillary_code"><option value="shipping">حمل</option><option value="packaging">بسته‌بندی</option><option value="other">سایر</option></select></label>
   <label>مبلغ هزینه جانبی (ریال) <input type="number" min="0" step="1" name="ancillary_amount_minor" value="0"></label></p>
   <p><label>یادداشت<br><textarea class="large-text" rows="2" name="notes"></textarea></label></p><button class="button button-primary">ذخیره پیش‌نویس</button></form></div>
+  <?php endif; ?>
   <?php if($draft): ?>
   <div style="background:#fff;padding:18px;max-width:1100px;margin:16px 0"><h2>قطعی‌سازی <?php echo esc_html($draft['document_number']); ?></h2>
   <p>تأمین‌کننده: <?php echo esc_html($draft['supplier_name']); ?> | انبار: <?php echo esc_html($draft['warehouse_name']); ?> | جمع کالا: <?php echo esc_html($fmt($draft['subtotal_minor'])); ?> | هزینه جانبی: <?php echo esc_html($fmt($draft['ancillary_cost_minor'])); ?> | جمع نهایی: <strong><?php echo esc_html($fmt($draft['total_minor'])); ?> ریال</strong></p>
   <table class="widefat striped"><thead><tr><th>کالا</th><th>تعداد</th><th>قیمت واحد</th><th>جمع</th></tr></thead><tbody><?php foreach($draft['lines'] as $l): ?><tr><td><?php echo esc_html($l['product_name_snapshot'].' ('.$l['product_id'].')'); ?></td><td><?php echo esc_html(number_format((int)$l['quantity_scaled']/1000000,6)); ?></td><td><?php echo esc_html($fmt($l['unit_cost_minor'])); ?></td><td><?php echo esc_html($fmt($l['line_total_minor'])); ?></td></tr><?php endforeach; ?></tbody></table>
+   <?php
+   $editLineCount=max(5,min(200,count($draft['lines'])+1));
+   $editCostCount=max(1,min(50,count($draft['ancillary_costs'])+1));
+   ?>
+   <div class="mda-card">
+    <h2>ویرایش پیش‌نویس <?php echo esc_html($draft['document_number']); ?></h2>
+    <p>این فرم فقط پیش‌نویس را تغییر می‌دهد. پس از قطعی‌سازی، اصلاح سند فقط از مسیر اسناد اصلاحی امکان‌پذیر است.</p>
+    <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
+     <input type="hidden" name="action" value="mda_update_purchase_draft">
+     <input type="hidden" name="purchase_id" value="<?php echo (int)$draft['id']; ?>">
+     <input type="hidden" name="expected_payload_hash" value="<?php echo esc_attr($draft['payload_hash']); ?>">
+     <input type="hidden" name="currency_code" value="<?php echo esc_attr($draft['currency_code']); ?>">
+     <?php wp_nonce_field('mda_update_purchase_draft_'.(int)$draft['id']); ?>
+     <p><label>تأمین‌کننده
+      <select name="supplier_party_id" required>
+       <?php foreach($suppliers as $s): ?><option value="<?php echo (int)$s['id']; ?>" <?php selected((int)$draft['supplier_party_id'],(int)$s['id']); ?>><?php echo esc_html($s['party_code'].' — '.$s['display_name']); ?></option><?php endforeach; ?>
+      </select>
+     </label>
+     <label>انبار مقصد
+      <select name="warehouse_id" required>
+       <?php foreach($warehouses as $w): if((int)$w['is_active']): ?><option value="<?php echo (int)$w['id']; ?>" <?php selected((int)$draft['warehouse_id'],(int)$w['id']); ?>><?php echo esc_html($w['warehouse_name']); ?></option><?php endforeach; ?>
+      </select>
+     </label>
+     <label>تاریخ <input type="date" name="document_date" value="<?php echo esc_attr($draft['document_date']); ?>" required></label></p>
+     <h3>ردیف‌های کالا</h3>
+     <div class="mda-table-wrap"><table class="widefat striped">
+      <thead><tr><th>کالا / تنوع</th><th>تعداد</th><th>قیمت واحد خرید (ریال)</th></tr></thead><tbody>
+      <?php for($i=0;$i<$editLineCount;$i++):
+       $line=$draft['lines'][$i]??array();$selectedItem=(int)(((int)($line['variation_id']??0))?:((int)($line['product_id']??0)));
+       $quantityScale=max(1,(int)($line['quantity_scale']??1000000));
+       $quantityValue=isset($line['quantity_scaled'])?rtrim(rtrim(number_format((int)$line['quantity_scaled']/$quantityScale,6,'.',''),'0'),'.'):'';
+       $productLabel=(string)($line['product_name_snapshot']??'');if(!empty($line['sku_snapshot']))$productLabel.=' — '.$line['sku_snapshot'];
+      ?>
+       <tr>
+        <td><select class="wc-product-search" style="width:100%" name="lines[<?php echo $i; ?>][item]" data-placeholder="نام کالا یا SKU…" data-action="woocommerce_json_search_products_and_variations" data-allow_clear="true">
+         <option value="">انتخاب کالا</option>
+         <?php if($selectedItem): ?><option value="<?php echo $selectedItem; ?>" selected><?php echo esc_html($productLabel); ?></option><?php endif; ?>
+        </select></td>
+        <td><input type="text" dir="ltr" inputmode="decimal" name="lines[<?php echo $i; ?>][quantity]" value="<?php echo esc_attr($quantityValue); ?>" placeholder="مثلاً 2.5"></td>
+        <td><input type="text" dir="ltr" inputmode="numeric" name="lines[<?php echo $i; ?>][unit_cost_minor]" value="<?php echo isset($line['unit_cost_minor'])?(int)$line['unit_cost_minor']:''; ?>"></td>
+       </tr>
+      <?php endfor; ?>
+      </tbody></table></div>
+     <h3>هزینه‌های جانبی</h3>
+     <div class="mda-table-wrap"><table class="widefat striped">
+      <thead><tr><th>نوع هزینه</th><th>شرح</th><th>مبلغ (ریال)</th></tr></thead><tbody>
+      <?php for($i=0;$i<$editCostCount;$i++): $cost=$draft['ancillary_costs'][$i]??array(); ?>
+       <tr>
+        <td><input type="text" name="ancillary_costs[<?php echo $i; ?>][cost_code]" value="<?php echo esc_attr($cost['cost_code']??'other'); ?>" maxlength="40"></td>
+        <td><input class="regular-text" type="text" name="ancillary_costs[<?php echo $i; ?>][description]" value="<?php echo esc_attr($cost['description']??''); ?>" maxlength="255"></td>
+        <td><input type="number" min="0" step="1" name="ancillary_costs[<?php echo $i; ?>][amount_minor]" value="<?php echo isset($cost['amount_minor'])?(int)$cost['amount_minor']:''; ?>"></td>
+       </tr>
+      <?php endfor; ?>
+      </tbody></table></div>
+     <p><label>یادداشت<br><textarea class="large-text" rows="2" name="notes"><?php echo esc_textarea($draft['notes']??''); ?></textarea></label></p>
+     <p><button type="submit" class="button button-primary">ذخیره تغییرات پیش‌نویس</button>
+      <a class="button" href="<?php echo esc_url(admin_url('admin.php?page=mda-purchases')); ?>">انصراف</a></p>
+    </form>
+   </div>
   <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="margin-top:14px"><input type="hidden" name="action" value="mda_post_purchase"><input type="hidden" name="purchase_id" value="<?php echo (int)$draft['id']; ?>"><?php wp_nonce_field('mda_post_purchase_'.(int)$draft['id']); ?>
   <label>مبلغ پرداخت‌شده (ریال) <input type="number" min="0" max="<?php echo (int)$draft['total_minor']; ?>" name="paid_minor" value="0"></label>
   <label>صندوق/بانک <select name="cash_account_id"><option value="0">بدون پرداخت (نسیه)</option><?php foreach($cash as $a): ?><option value="<?php echo (int)$a['id']; ?>"><?php echo esc_html($a['account_code'].' — '.$a['account_name']); ?></option><?php endforeach; ?></select></label>
@@ -394,7 +519,7 @@ final class MDA_Admin {
   <p><a class="button" href="<?php echo esc_url(admin_url('admin.php?page=mda-purchases')); ?>">بازگشت به فهرست خرید</a></p></div>
   <?php endif; ?>
   <h2>فاکتورهای خرید</h2><table class="widefat striped"><thead><tr><th>شماره</th><th>تاریخ</th><th>تأمین‌کننده</th><th>مبلغ کل</th><th>پرداخت</th><th>وضعیت</th><th>عملیات</th></tr></thead><tbody>
-  <?php foreach($rows as $r): ?><tr><td><?php echo esc_html($r['document_number']); ?></td><td><?php echo esc_html($r['document_date']); ?></td><td><?php echo esc_html($r['supplier_name']); ?></td><td><?php echo esc_html($fmt($r['total_minor'])); ?></td><td><?php echo esc_html($fmt($r['paid_minor'])); ?></td><td><?php echo 'posted'===$r['document_status']?'قطعی':'پیش‌نویس'; ?></td><td><a href="<?php echo esc_url(add_query_arg(array('page'=>'mda-purchases','purchase_id'=>(int)$r['id']),admin_url('admin.php'))); ?>"><?php echo 'draft'===$r['document_status']?'بررسی و قطعی‌سازی':'جزئیات / پرداخت / مرجوعی'; ?></a></td></tr><?php endforeach; ?>
+  <?php foreach($rows as $r): ?><tr><td><?php echo esc_html($r['document_number']); ?></td><td><?php echo esc_html($r['document_date']); ?></td><td><?php echo esc_html($r['supplier_name']); ?></td><td><?php echo esc_html($fmt($r['total_minor'])); ?></td><td><?php echo esc_html($fmt($r['paid_minor'])); ?></td><td><?php echo 'posted'===$r['document_status']?'قطعی':'پیش‌نویس'; ?></td><td><a href="<?php echo esc_url(add_query_arg(array('page'=>'mda-purchases','purchase_id'=>(int)$r['id']),admin_url('admin.php'))); ?>"><?php echo 'draft'===$r['document_status']?'ویرایش / قطعی‌سازی':'جزئیات / پرداخت / مرجوعی'; ?></a></td></tr><?php endforeach; ?>
   <?php if(!$rows): ?><tr><td colspan="7">فاکتوری ثبت نشده است.</td></tr><?php endif; ?></tbody></table></div>
   <?php
  }
@@ -723,7 +848,7 @@ final class MDA_Admin {
 
  private static function notices(): void {
   if(!empty($_GET['mda_notice'])) {
-   $messages=array('party_saved'=>'طرف‌حساب ذخیره شد.','party_archived'=>'طرف‌حساب بایگانی شد.','account_saved'=>'حساب ذخیره شد.','purchase_draft_created'=>'پیش‌نویس خرید ایجاد شد.','purchase_posted'=>'فاکتور قطعی و موجودی ثبت شد.','purchase_already_posted'=>'این فاکتور قبلاً قطعی شده است.','payment_recorded'=>'پرداخت مرحله‌ای ثبت شد.','payment_duplicate'=>'این پرداخت قبلاً ثبت شده است.','purchase_return_posted'=>'مرجوعی و سند اصلاحی ثبت شد.','purchase_return_duplicate'=>'این مرجوعی قبلاً ثبت شده است.','supplier_credit_note_recorded'=>'اعتبارنامه تأمین‌کننده ثبت شد.','supplier_credit_note_duplicate'=>'این اعتبارنامه قبلاً ثبت شده است.','supplier_refund_recorded'=>'استرداد وجه تأمین‌کننده و سند حسابداری ثبت شد.','supplier_refund_duplicate'=>'این استرداد قبلاً ثبت شده است.','sales_receipt_recorded'=>'دریافت مشتری و سند حسابداری ثبت شد.','sales_receipt_duplicate'=>'این دریافت قبلاً ثبت شده است.','sales_return_posted'=>'مرجوعی فروش و سند اصلاحی ثبت شد.','sales_return_duplicate'=>'این مرجوعی قبلاً ثبت شده است.','sales_refund_posted'=>'استرداد وجه و سند حسابداری ثبت شد.','sales_refund_duplicate'=>'این استرداد قبلاً ثبت شده است.','reconciliation_run'=>'دسته تطبیق سفارش‌ها اجرا شد.','stock_sync_run'=>'دسته همگام‌سازی موجودی اجرا شد.','cash_recorded'=>'تراکنش صندوق/بانک و سند حسابداری ثبت شد.','cash_duplicate'=>'این تراکنش قبلاً ثبت شده است.','bank_statement_imported'=>'صورت‌حساب بانکی در SQLite وارد شد.','bank_statement_duplicate'=>'این صورت‌حساب قبلاً وارد شده است.','bank_line_matched'=>'ردیف صورت‌حساب با سند دفتر کل تطبیق داده شد.','bank_line_unmatched'=>'تطبیق ردیف لغو شد.','bank_line_ignored'=>'ردیف صورت‌حساب نادیده گرفته شد.','bank_line_unignored'=>'ردیف دوباره فعال شد.');
+   $messages=array('party_saved'=>'طرف‌حساب ذخیره شد.','party_archived'=>'طرف‌حساب بایگانی شد.','account_saved'=>'حساب ذخیره شد.','purchase_draft_created'=>'پیش‌نویس خرید ایجاد شد.','purchase_draft_updated'=>'پیش‌نویس خرید با موفقیت ویرایش شد.','purchase_draft_edit_duplicate'=>'این تغییرات پیش‌تر ذخیره شده‌اند.','purchase_posted'=>'فاکتور قطعی و موجودی ثبت شد.','purchase_already_posted'=>'این فاکتور قبلاً قطعی شده است.','payment_recorded'=>'پرداخت مرحله‌ای ثبت شد.','payment_duplicate'=>'این پرداخت قبلاً ثبت شده است.','purchase_return_posted'=>'مرجوعی و سند اصلاحی ثبت شد.','purchase_return_duplicate'=>'این مرجوعی قبلاً ثبت شده است.','supplier_credit_note_recorded'=>'اعتبارنامه تأمین‌کننده ثبت شد.','supplier_credit_note_duplicate'=>'این اعتبارنامه قبلاً ثبت شده است.','supplier_refund_recorded'=>'استرداد وجه تأمین‌کننده و سند حسابداری ثبت شد.','supplier_refund_duplicate'=>'این استرداد قبلاً ثبت شده است.','sales_receipt_recorded'=>'دریافت مشتری و سند حسابداری ثبت شد.','sales_receipt_duplicate'=>'این دریافت قبلاً ثبت شده است.','sales_return_posted'=>'مرجوعی فروش و سند اصلاحی ثبت شد.','sales_return_duplicate'=>'این مرجوعی قبلاً ثبت شده است.','sales_refund_posted'=>'استرداد وجه و سند حسابداری ثبت شد.','sales_refund_duplicate'=>'این استرداد قبلاً ثبت شده است.','reconciliation_run'=>'دسته تطبیق سفارش‌ها اجرا شد.','stock_sync_run'=>'دسته همگام‌سازی موجودی اجرا شد.','cash_recorded'=>'تراکنش صندوق/بانک و سند حسابداری ثبت شد.','cash_duplicate'=>'این تراکنش قبلاً ثبت شده است.','bank_statement_imported'=>'صورت‌حساب بانکی در SQLite وارد شد.','bank_statement_duplicate'=>'این صورت‌حساب قبلاً وارد شده است.','bank_line_matched'=>'ردیف صورت‌حساب با سند دفتر کل تطبیق داده شد.','bank_line_unmatched'=>'تطبیق ردیف لغو شد.','bank_line_ignored'=>'ردیف صورت‌حساب نادیده گرفته شد.','bank_line_unignored'=>'ردیف دوباره فعال شد.');
    $key=sanitize_key(wp_unslash($_GET['mda_notice']));$message=$messages[$key]??'عملیات با موفقیت انجام شد.';
    echo '<div class="notice notice-success"><p>'.esc_html($message).'</p></div>';
   }
