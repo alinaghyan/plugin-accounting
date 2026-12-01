@@ -19,7 +19,7 @@ $render=substr($admin,$renderStart,$renderEnd-$renderStart);
 $checks=array(
  'admin-post action is registered'=>false!==strpos($admin,"add_action('admin_post_mda_update_purchase_draft',array(__CLASS__,'update_purchase_draft'));"),
  'handler checks user capability'=>false!==strpos($handler,'self::guard();'),
- 'handler checks request nonce'=>false!==strpos($handler,"check_admin_referer('mda_update_purchase_draft_'.$id)"),
+ 'handler checks request nonce'=>false!==strpos($handler,"check_admin_referer('mda_update_purchase_draft_'.\$id)"),
  'handler validates submitted arrays'=>false!==strpos($handler,'if(!is_array($rawLines))')&&false!==strpos($handler,'if(!is_array($rawCosts))'),
  'handler calls atomic draft service'=>false!==strpos($handler,'MDA_Purchase_Service::update_draft('),
  'handler redirects after processing'=>false!==strpos($handler,'wp_safe_redirect($url);exit;'),
