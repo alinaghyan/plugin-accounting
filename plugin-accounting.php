@@ -56,6 +56,8 @@ require_once MDA_PATH . 'includes/class-mda-purchase-settlement-service.php';
 require_once MDA_PATH . 'includes/class-mda-purchase-return-service.php';
 require_once MDA_PATH . 'includes/class-mda-purchase-credit-service.php';
 require_once MDA_PATH . 'includes/class-mda-sales-service.php';
+require_once MDA_PATH . 'includes/class-mda-invoice-bridge.php';
+require_once MDA_PATH . 'includes/class-mda-public-api.php';
 require_once MDA_PATH . 'includes/class-mda-sales-receipt-service.php';
 require_once MDA_PATH . 'includes/class-mda-sales-return-service.php';
 require_once MDA_PATH . 'includes/class-mda-outbox-service.php';

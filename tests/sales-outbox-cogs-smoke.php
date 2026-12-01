@@ -17,6 +17,7 @@ final class MDA_Database {
 $files=array_map('basename',glob(dirname(__DIR__).'/database/migrations/*.sql'));
 foreach($files as $file){$sql=file_get_contents(dirname(__DIR__).'/database/migrations/'.$file);if(false===$sql)throw new RuntimeException('Missing migration '.$file);MDA_Database::connection()->exec($sql);}
 require_once dirname(__DIR__).'/includes/class-mda-ledger-service.php';require_once dirname(__DIR__).'/includes/class-mda-supply-service.php';require_once dirname(__DIR__).'/includes/class-mda-sales-service.php';
+require_once dirname(__DIR__).'/includes/class-mda-public-api.php';
 require_once dirname(__DIR__).'/includes/class-mda-outbox-service.php';
 require_once dirname(__DIR__).'/includes/class-mda-sales-receipt-service.php';
 require_once dirname(__DIR__).'/includes/class-mda-sales-return-service.php';
@@ -47,7 +48,7 @@ $payload=array('order_id'=>9001,'currency'=>'IRR','date'=>'2026-11-16','warehous
 $db->prepare("INSERT INTO mda_integration_outbox (event_key,event_type,aggregate_type,aggregate_id,payload_json,status,attempts,available_at,created_at) VALUES (:key,'sale.post','woocommerce_order','9001',:payload,'pending',0,:now,:now)")->execute(array(':key'=>$payload['idempotency_key'],':payload'=>wp_json_encode($payload),':now'=>gmdate('Y-m-d H:i:s')));
 $processed=MDA_Outbox_Service::process_batch(10);if(empty($processed[0])||$processed[0]['status']!=='completed')throw new RuntimeException('Outbox worker did not complete the sale event: '.wp_json_encode($processed));
 $eventStatus=$db->query("SELECT status FROM mda_integration_outbox WHERE event_key='wc-sale-9001-v1'")->fetchColumn();if($eventStatus!=='completed')throw new RuntimeException('Outbox event was not marked completed.');
-$again=MDA_Sales_Service::post_order_payload($payload);if(empty($again['duplicate']))throw new RuntimeException('Sale idempotency failed.');
+$again=malidev_accounting_post_sale($payload);if(empty($again['duplicate'])||!malidev_accounting_api_available()||malidev_accounting_api_version()!=='1.0.0')throw new RuntimeException('Public accounting sale API or sale idempotency failed.');
 if((int)$db->query("SELECT COUNT(*) FROM mda_sales_documents WHERE order_id=9001")->fetchColumn()!==1)throw new RuntimeException('Duplicate sale document was created.');
 if((int)$db->query("SELECT COUNT(*) FROM mda_inventory_movements WHERE source_type='sale' AND source_id='9001'")->fetchColumn()!==1)throw new RuntimeException('Duplicate stock issue was created.');
 if((int)$db->query("SELECT quantity_scaled FROM mda_product_cost_state WHERE product_id=501")->fetchColumn()!==8000000)throw new RuntimeException('Stock cost state was not reduced.');
@@ -80,6 +81,14 @@ try{$db->exec("UPDATE mda_sales_returns SET total_minor=1 WHERE id=".(int)$retur
 $totals=$db->query("SELECT SUM(debit_minor) debit,SUM(credit_minor) credit FROM mda_journal_entries")->fetch();if((int)$totals['debit']!==(int)$totals['credit'])throw new RuntimeException('Sales return/refund journals are not balanced.');
 $plReport=MDA_Report_Service::profit_and_loss('2026-11-16','2026-11-16');
 if(($plReport['totals']['IRR']['net_profit_minor']??null)!==2500)throw new RuntimeException('Profit and loss report did not reflect sales return and COGS reversal.');
+$monthly=MDA_Report_Service::period_performance('2026-11-16','2026-11-16','month');
+$monthlyRow=$monthly['rows'][0]??array();
+if(($monthlyRow['period']??null)!=='2026-11'||($monthlyRow['net_sales_minor']??null)!==2500||($monthlyRow['net_sales_tax_minor']??null)!==400||($monthlyRow['net_cogs_minor']??null)!==1000||($monthlyRow['gross_profit_minor']??null)!==1500||($monthlyRow['net_profit_minor']??null)!==2500)throw new RuntimeException('Monthly performance report did not reflect sales, return, tax, COGS and net profit: '.wp_json_encode($monthly));
+if(($monthly['products'][0]['net_quantity_scaled']??null)!==1000000||($monthly['products'][0]['net_revenue_minor']??null)!==2500||($monthly['products'][0]['gross_profit_minor']??null)!==1500)throw new RuntimeException('Period product performance did not reflect net quantity and profitability.');
+$quarterly=MDA_Report_Service::period_performance('2026-11-16','2026-11-16','quarter');
+if(($quarterly['rows'][0]['period']??null)!=='2026-Q4')throw new RuntimeException('Quarterly performance period label is incorrect.');
+$yearly=MDA_Report_Service::period_performance('2026-11-16','2026-11-16','year');
+if(($yearly['rows'][0]['period']??null)!=='2026')throw new RuntimeException('Annual performance period label is incorrect.');
 $orderReport=MDA_Report_Service::order_profitability('2026-11-16','2026-11-16',100);
 if(count($orderReport)!==1||$orderReport[0]['gross_profit_minor']!==1500)throw new RuntimeException('Order profitability report is incorrect.');
 $productReport=MDA_Report_Service::product_profitability('2026-11-16','2026-11-16',100);
@@ -122,6 +131,8 @@ $cashBalance=$db->prepare("SELECT COALESCE(SUM(j.debit_minor-j.credit_minor),0) 
 $bankBalance=$cashBalance;$bankBalance->execute(array(':account'=>$bankAccount));if((int)$bankBalance->fetchColumn()!==1000)throw new RuntimeException('Destination bank balance after transfer is incorrect.');
 $bankPayment=MDA_Cash_Service::record('payment',200,$bankAccount,$cashExpense,0,'IRR','bank','test-bank-payment-001','2026-11-16','پرداخت هزینه بانکی تست','BANK-OUT-001');
 if(!empty($bankPayment['duplicate']))throw new RuntimeException('Bank payment was incorrectly marked duplicate.');
+$cashPerformance=MDA_Report_Service::period_performance('2026-11-16','2026-11-16','month')['rows'][0]??array();
+if(($cashPerformance['cash_inflow_minor']??null)!==12600||($cashPerformance['cash_outflow_minor']??null)!==4200||($cashPerformance['net_cash_change_minor']??null)!==8400)throw new RuntimeException('Cash movement report did not net internal transfers across cash accounts.');
 $bankBalance->execute(array(':account'=>$bankAccount));if((int)$bankBalance->fetchColumn()!==800)throw new RuntimeException('Bank balance after outgoing payment is incorrect.');
 if(count(MDA_Cash_Service::transactions(100))!==4)throw new RuntimeException('Cash transaction history is incomplete.');
 try{$db->exec("UPDATE mda_cash_transactions SET amount_minor=1 WHERE id=".(int)$cashReceipt['transaction_id']);throw new RuntimeException('Posted cash transaction was mutable.');}catch(PDOException $expected){}

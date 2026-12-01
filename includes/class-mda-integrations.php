@@ -112,34 +112,47 @@ final class MDA_Integrations {
 		return array();
 	}
 
-	public static function balance_reminder_text( string $name, int $amount ): string {
+	public static function balance_reminder_text( string $name, int $amount, ?string $currencyCode = null ): string {
 		$shop = (string) ( MDA_Settings::get( 'seller_name' ) ?: get_bloginfo( 'name' ) );
-		return sprintf( '%1$s عزیز، مانده حساب شما نزد %2$s مبلغ %3$s %4$s است. لطفاً جهت تسویه اقدام فرمایید.', $name, $shop, number_format( $amount ), MDA_Settings::currency_label() );
+		$currencyCode = strtoupper( $currencyCode ?: MDA_Settings::currency() );
+		if ( ! in_array( $currencyCode, array( 'IRR', 'IRT' ), true ) ) {
+			throw new InvalidArgumentException( 'ارز یادآوری مانده معتبر نیست.' );
+		}
+		$currencyLabel = 'IRT' === $currencyCode ? 'تومان' : 'ریال';
+		return sprintf( '%1$s عزیز، مانده حساب شما نزد %2$s مبلغ %3$s %4$s است. لطفاً جهت تسویه اقدام فرمایید.', $name, $shop, number_format( $amount ), $currencyLabel );
 	}
 
-	public static function reminder_url( int $party_id ): string {
-		return wp_nonce_url( add_query_arg( array( 'action' => 'mda_sms_balance_reminder', 'party_id' => $party_id ), admin_url( 'admin-post.php' ) ), 'mda_sms_balance_' . $party_id );
+	public static function reminder_url( int $party_id, ?string $currencyCode = null ): string {
+		$currencyCode = strtoupper( $currencyCode ?: MDA_Settings::currency() );
+		if ( $party_id < 1 || ! in_array( $currencyCode, array( 'IRR', 'IRT' ), true ) ) {
+			throw new InvalidArgumentException( 'طرف‌حساب یا ارز یادآوری معتبر نیست.' );
+		}
+		return wp_nonce_url( add_query_arg( array( 'action' => 'mda_sms_balance_reminder', 'party_id' => $party_id, 'currency_code' => $currencyCode ), admin_url( 'admin-post.php' ) ), 'mda_sms_balance_' . $party_id . '_' . $currencyCode );
 	}
 
 	public static function handle_balance_reminder(): void {
 		$party = absint( $_GET['party_id'] ?? 0 ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- verified next line.
-		check_admin_referer( 'mda_sms_balance_' . $party );
+		$currency = strtoupper( sanitize_text_field( wp_unslash( $_GET['currency_code'] ?? MDA_Settings::currency() ) ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- verified below.
+		check_admin_referer( 'mda_sms_balance_' . $party . '_' . $currency );
 		if ( ! current_user_can( MDA_Capabilities::CREATE_DOCUMENTS ) ) {
 			wp_die( esc_html__( 'دسترسی غیرمجاز', 'malidev-accounting' ), 403 );
+		}
+		if ( ! in_array( $currency, array( 'IRR', 'IRT' ), true ) ) {
+			wp_die( esc_html__( 'ارز یادآوری معتبر نیست.', 'malidev-accounting' ), 400 );
 		}
 		$back = admin_url( 'admin.php?page=mda-ledgers&tab=ar' );
 		try {
 			$aging = MDA_Ledger_Report_Service::aging( 'customer', current_time( 'Y-m-d' ) );
 			$row   = null;
 			foreach ( $aging['rows'] as $r ) {
-				if ( (int) $r['party_id'] === $party ) {
+				if ( (int) $r['party_id'] === $party && $r['currency_code'] === $currency ) {
 					$row = $r;
 				}
 			}
 			if ( ! $row || $row['total'] <= 0 ) {
 				throw new RuntimeException( 'این طرف‌حساب بدهی باز ندارد.' );
 			}
-			$sent = self::send_sms( (string) $row['phone'], self::balance_reminder_text( (string) $row['name'], (int) $row['total'] ) );
+			$sent = self::send_sms( (string) $row['phone'], self::balance_reminder_text( (string) $row['name'], (int) $row['total'], $currency ) );
 			if ( is_wp_error( $sent ) ) {
 				throw new RuntimeException( $sent->get_error_message() );
 			}

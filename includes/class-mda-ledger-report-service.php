@@ -109,53 +109,59 @@ final class MDA_Ledger_Report_Service {
 	}
 
 	/**
-	 * FIFO aging of customer receivables (role customer → account 1200) or supplier payables (2100).
-	 * Buckets by age of the oldest unsettled amount: 0-30, 31-60, 61-90, 90+ days.
+	 * FIFO aging by party and currency for customer receivables (1200) or supplier payables (2100).
+	 * Each currency is settled and totaled independently; buckets are 0-30, 31-60, 61-90, and 90+ days.
 	 */
 	public static function aging( string $role, string $as_of ): array {
 		$code = 'supplier' === $role ? '2100' : '1200';
 		$sign = 'supplier' === $role ? -1 : 1;
 		$q    = MDA_Database::connection()->prepare(
-			'SELECT e.party_id, p.display_name, p.phone, d.document_date, (e.debit_minor - e.credit_minor) AS amount
+			'SELECT e.party_id, p.display_name, p.phone, d.document_date, d.currency_code, (e.debit_minor - e.credit_minor) AS amount
 			FROM mda_journal_entries e JOIN mda_documents d ON d.id = e.document_id JOIN mda_accounts a ON a.id = e.account_id
 			JOIN mda_parties p ON p.id = e.party_id
 			WHERE a.account_code = :code AND ' . self::POSTED . ' AND d.document_date <= :d AND e.party_id IS NOT NULL
-			ORDER BY e.party_id, d.document_date, d.id'
+			ORDER BY e.party_id, d.currency_code, d.document_date, d.id'
 		);
 		$q->execute( array( ':code' => $code, ':d' => $as_of ) );
 		$parties = array();
 		foreach ( $q->fetchAll() as $r ) {
 			$pid = (int) $r['party_id'];
-			if ( ! isset( $parties[ $pid ] ) ) {
-				$parties[ $pid ] = array( 'name' => $r['display_name'], 'phone' => $r['phone'], 'open' => array(), 'credit' => 0 );
+			$currency = (string) $r['currency_code'];
+			$key      = $pid . ':' . $currency;
+			if ( ! isset( $parties[ $key ] ) ) {
+				$parties[ $key ] = array( 'party_id' => $pid, 'name' => $r['display_name'], 'phone' => $r['phone'], 'currency_code' => $currency, 'open' => array(), 'credit' => 0 );
 			}
 			$amount = $sign * (int) $r['amount'];
 			if ( $amount > 0 ) {
 				// Apply any unapplied credit (e.g. advance payment) first.
-				$use                        = min( $amount, $parties[ $pid ]['credit'] );
-				$parties[ $pid ]['credit'] -= $use;
+				$use                         = min( $amount, $parties[ $key ]['credit'] );
+				$parties[ $key ]['credit'] -= $use;
 				$amount                    -= $use;
 				if ( $amount > 0 ) {
-					$parties[ $pid ]['open'][] = array( 'date' => $r['document_date'], 'amount' => $amount );
+					$parties[ $key ]['open'][] = array( 'date' => $r['document_date'], 'amount' => $amount );
 				}
 				continue;
 			}
 			$settle = -$amount;
-			foreach ( $parties[ $pid ]['open'] as $i => $item ) {
+			foreach ( $parties[ $key ]['open'] as $i => $item ) {
 				if ( $settle <= 0 ) {
 					break;
 				}
-				$use                                     = min( $settle, $item['amount'] );
-				$parties[ $pid ]['open'][ $i ]['amount'] -= $use;
+				$use                                      = min( $settle, $item['amount'] );
+				$parties[ $key ]['open'][ $i ]['amount'] -= $use;
 				$settle                                 -= $use;
 			}
-			$parties[ $pid ]['credit'] += $settle;
+			$parties[ $key ]['credit'] += $settle;
 		}
 		$as_of_ts = strtotime( $as_of . ' 00:00:00 UTC' );
 		$rows     = array();
-		$totals   = array( 'b0' => 0, 'b30' => 0, 'b60' => 0, 'b90' => 0, 'total' => 0 );
-		foreach ( $parties as $pid => $p ) {
-			$row = array( 'party_id' => $pid, 'name' => $p['name'], 'phone' => $p['phone'], 'b0' => 0, 'b30' => 0, 'b60' => 0, 'b90' => 0, 'credit' => $p['credit'] );
+		$totals   = array();
+		foreach ( $parties as $p ) {
+			$currency = $p['currency_code'];
+			if ( ! isset( $totals[ $currency ] ) ) {
+				$totals[ $currency ] = array( 'b0' => 0, 'b30' => 0, 'b60' => 0, 'b90' => 0, 'total' => 0, 'credit' => 0 );
+			}
+			$row = array( 'party_id' => $p['party_id'], 'name' => $p['name'], 'phone' => $p['phone'], 'currency_code' => $currency, 'b0' => 0, 'b30' => 0, 'b60' => 0, 'b90' => 0, 'credit' => $p['credit'] );
 			foreach ( $p['open'] as $item ) {
 				if ( $item['amount'] <= 0 ) {
 					continue;
@@ -168,13 +174,13 @@ final class MDA_Ledger_Report_Service {
 			if ( 0 === $row['total'] && 0 === $row['credit'] ) {
 				continue;
 			}
-			foreach ( array( 'b0', 'b30', 'b60', 'b90', 'total' ) as $k ) {
-				$totals[ $k ] += $row[ $k ];
+			foreach ( array( 'b0', 'b30', 'b60', 'b90', 'total', 'credit' ) as $k ) {
+				$totals[ $currency ][ $k ] += $row[ $k ];
 			}
 			$rows[] = $row;
 		}
-		usort( $rows, static fn( $a, $b ) => $b['total'] <=> $a['total'] );
-		return array( 'rows' => $rows, 'totals' => $totals );
+		usort( $rows, static fn( $a, $b ) => ( $b['total'] <=> $a['total'] ) ?: strcmp( $a['currency_code'], $b['currency_code'] ) );
+		return array( 'rows' => $rows, 'totals_by_currency' => $totals );
 	}
 
 	/**

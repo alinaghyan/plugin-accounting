@@ -329,15 +329,19 @@ final class MDA_Admin_Pages {
 			case 'ap':
 				$aging = MDA_Ledger_Report_Service::aging( 'ar' === $tab ? 'customer' : 'supplier', $to );
 				$export( $tab );
-				echo '<table class="widefat striped"><thead><tr><th>طرف‌حساب</th><th>تلفن</th><th>۰ تا ۳۰ روز</th><th>۳۱ تا ۶۰</th><th>۶۱ تا ۹۰</th><th>بیش از ۹۰</th><th>جمع</th><th>بستانکاری/پیش‌پرداخت</th>' . ( 'ar' === $tab && MDA_Integrations::sms_available() ? '<th>یادآوری</th>' : '' ) . '</tr></thead><tbody>';
+				echo '<table class="widefat striped"><thead><tr><th>طرف‌حساب</th><th>تلفن</th><th>ارز</th><th>۰ تا ۳۰ روز</th><th>۳۱ تا ۶۰</th><th>۶۱ تا ۹۰</th><th>بیش از ۹۰</th><th>جمع</th><th>بستانکاری/پیش‌پرداخت</th>' . ( 'ar' === $tab && MDA_Integrations::sms_available() ? '<th>یادآوری</th>' : '' ) . '</tr></thead><tbody>';
 				foreach ( $aging['rows'] as $r ) {
-					echo '<tr><td>' . esc_html( $r['name'] ) . '</td><td dir="ltr">' . esc_html( (string) $r['phone'] ) . '</td><td>' . esc_html( self::money( $r['b0'] ) ) . '</td><td>' . esc_html( self::money( $r['b30'] ) ) . '</td><td>' . esc_html( self::money( $r['b60'] ) ) . '</td><td>' . esc_html( self::money( $r['b90'] ) ) . '</td><td><strong>' . esc_html( self::money( $r['total'] ) ) . '</strong></td><td>' . esc_html( self::money( $r['credit'] ) ) . '</td>';
+					echo '<tr><td>' . esc_html( $r['name'] ) . '</td><td dir="ltr">' . esc_html( (string) $r['phone'] ) . '</td><td>' . esc_html( $r['currency_code'] ) . '</td><td>' . esc_html( self::money( $r['b0'] ) ) . '</td><td>' . esc_html( self::money( $r['b30'] ) ) . '</td><td>' . esc_html( self::money( $r['b60'] ) ) . '</td><td>' . esc_html( self::money( $r['b90'] ) ) . '</td><td><strong>' . esc_html( self::money( $r['total'] ) ) . '</strong></td><td>' . esc_html( self::money( $r['credit'] ) ) . '</td>';
 					if ( 'ar' === $tab && MDA_Integrations::sms_available() ) {
-						echo '<td>' . ( $r['total'] > 0 && $r['phone'] ? '<a class="button button-small" href="' . esc_url( MDA_Integrations::reminder_url( (int) $r['party_id'] ) ) . '" onclick="return confirm(\'پیامک یادآوری بدهی ارسال شود؟\')"><span class="dashicons dashicons-email-alt"></span> پیامک</a>' : '' ) . '</td>';
+						echo '<td>' . ( $r['total'] > 0 && $r['phone'] && in_array( $r['currency_code'], array( 'IRR', 'IRT' ), true ) ? '<a class="button button-small" href="' . esc_url( MDA_Integrations::reminder_url( (int) $r['party_id'], (string) $r['currency_code'] ) ) . '" onclick="return confirm(\'پیامک یادآوری بدهی ارسال شود؟\')"><span class="dashicons dashicons-email-alt"></span> پیامک</a>' : '' ) . '</td>';
 					}
 					echo '</tr>';
 				}
-				echo '</tbody><tfoot><tr><th colspan="2">جمع</th><th>' . esc_html( self::money( $aging['totals']['b0'] ) ) . '</th><th>' . esc_html( self::money( $aging['totals']['b30'] ) ) . '</th><th>' . esc_html( self::money( $aging['totals']['b60'] ) ) . '</th><th>' . esc_html( self::money( $aging['totals']['b90'] ) ) . '</th><th>' . esc_html( self::money( $aging['totals']['total'] ) ) . '</th><th></th></tr></tfoot></table>';
+				echo '</tbody><tfoot>';
+				foreach ( $aging['totals_by_currency'] as $currency => $totals ) {
+					echo '<tr><th colspan="3">جمع ' . esc_html( $currency ) . '</th><th>' . esc_html( self::money( $totals['b0'] ) ) . '</th><th>' . esc_html( self::money( $totals['b30'] ) ) . '</th><th>' . esc_html( self::money( $totals['b60'] ) ) . '</th><th>' . esc_html( self::money( $totals['b90'] ) ) . '</th><th>' . esc_html( self::money( $totals['total'] ) ) . '</th><th>' . esc_html( self::money( $totals['credit'] ) ) . '</th>' . ( 'ar' === $tab && MDA_Integrations::sms_available() ? '<th></th>' : '' ) . '</tr>';
+				}
+				echo '</tfoot></table>';
 				break;
 			default:
 				self::range_form( 'mda-ledgers', array( 'tab' => 'trial' ) );
@@ -372,8 +376,8 @@ final class MDA_Admin_Pages {
 			case 'ar':
 			case 'ap':
 				$aging = MDA_Ledger_Report_Service::aging( 'ar' === $report ? 'customer' : 'supplier', $to );
-				$rows  = array_map( static fn( $r ) => array( $r['name'], $r['phone'], $r['b0'], $r['b30'], $r['b60'], $r['b90'], $r['total'], $r['credit'] ), $aging['rows'] );
-				MDA_Ledger_Report_Service::stream_csv( $report . '-aging.csv', array( 'طرف‌حساب', 'تلفن', '0-30', '31-60', '61-90', '90+', 'جمع', 'بستانکاری' ), $rows );
+				$rows  = array_map( static fn( $r ) => array( $r['name'], $r['phone'], $r['currency_code'], $r['b0'], $r['b30'], $r['b60'], $r['b90'], $r['total'], $r['credit'] ), $aging['rows'] );
+				MDA_Ledger_Report_Service::stream_csv( $report . '-aging.csv', array( 'طرف‌حساب', 'تلفن', 'ارز', '0-30', '31-60', '61-90', '90+', 'جمع', 'بستانکاری' ), $rows );
 				break;
 			default:
 				$tb   = MDA_Ledger_Report_Service::trial_balance( $from, $to );

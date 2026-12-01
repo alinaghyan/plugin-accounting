@@ -54,12 +54,11 @@ $db->exec( "INSERT INTO mda_party_roles (party_id,role_key,created_at) VALUES ($
 MDA_Ledger_Service::post_document( array( 'document_type' => 'manual', 'idempotency_key' => 'credit-sale-0001', 'document_date' => '2025-06-01' ), array( array( 'account_id' => $ar, 'party_id' => $cust, 'debit_minor' => 300000, 'credit_minor' => 0 ), array( 'account_id' => $sale, 'debit_minor' => 0, 'credit_minor' => 300000 ) ) );
 MDA_Ledger_Service::post_document( array( 'document_type' => 'manual', 'idempotency_key' => 'credit-sale-0002', 'document_date' => '2025-08-15' ), array( array( 'account_id' => $ar, 'party_id' => $cust, 'debit_minor' => 100000, 'credit_minor' => 0 ), array( 'account_id' => $sale, 'debit_minor' => 0, 'credit_minor' => 100000 ) ) );
 MDA_Ledger_Service::post_document( array( 'document_type' => 'manual', 'idempotency_key' => 'collect-00001', 'document_date' => '2025-08-20' ), array( array( 'account_id' => $cash, 'debit_minor' => 250000, 'credit_minor' => 0 ), array( 'account_id' => $ar, 'party_id' => $cust, 'debit_minor' => 0, 'credit_minor' => 250000 ) ) );
-
 $aging = MDA_Ledger_Report_Service::aging( 'customer', '2025-09-01' );
-mda_assert( 1 === count( $aging['rows'] ), 'one customer in aging' );
-$row = $aging['rows'][0];
+mda_assert( 1 === count( $aging['rows'] ) && 'IRR' === $aging['rows'][0]['currency_code'], 'aging identifies the currency' );
 // FIFO: 250k collected settles the June sale first → 50k of June (92 days old, 90+) + 100k of August (17 days).
-mda_assert( 50000 === $row['b90'] && 100000 === $row['b0'] && 150000 === $row['total'], 'FIFO aging buckets' );
+mda_assert( 50000 === $aging['rows'][0]['b90'] && 100000 === $aging['rows'][0]['b0'] && 150000 === $aging['rows'][0]['total'], 'FIFO aging buckets' );
+mda_assert( 150000 === $aging['totals_by_currency']['IRR']['total'], 'aging total grouped by currency' );
 
 // Trial balance & balance sheet.
 $tb = MDA_Ledger_Report_Service::trial_balance( '2025-03-21', '2026-03-20' );
@@ -119,5 +118,16 @@ $copy = null;
 // Jalali.
 mda_assert( '2026-11-16' === MDA_Jalali::parse( '۱۴۰۵/۰۸/۲۵' ), 'Jalali parse with Persian digits' );
 mda_assert( null === MDA_Jalali::parse( '1404/12/30' ), '1404 is not leap' );
+
+MDA_Ledger_Service::post_document( array( 'document_type' => 'manual', 'idempotency_key' => 'credit-sale-irt-0001', 'document_date' => '2026-04-01', 'currency_code' => 'IRT' ), array( array( 'account_id' => $ar, 'party_id' => $cust, 'debit_minor' => 80000, 'credit_minor' => 0 ), array( 'account_id' => $sale, 'debit_minor' => 0, 'credit_minor' => 80000 ) ) );
+MDA_Ledger_Service::post_document( array( 'document_type' => 'manual', 'idempotency_key' => 'collect-irt-0001', 'document_date' => '2026-04-20', 'currency_code' => 'IRT' ), array( array( 'account_id' => $cash, 'debit_minor' => 30000, 'credit_minor' => 0 ), array( 'account_id' => $ar, 'party_id' => $cust, 'debit_minor' => 0, 'credit_minor' => 30000 ) ) );
+$aging = MDA_Ledger_Report_Service::aging( 'customer', '2026-06-01' );
+mda_assert( 2 === count( array_filter( $aging['rows'], static fn( $row ) => (int) $row['party_id'] === $cust ) ), 'one aging row per customer currency' );
+$customerAging = array_filter( $aging['rows'], static fn( $row ) => (int) $row['party_id'] === $cust );
+$agingByCurrency = array_column( $customerAging, null, 'currency_code' );
+// FIFO: each currency settles only against its own invoices; IRR and IRT are never added together.
+mda_assert( 150000 === $agingByCurrency['IRR']['b90'] && 150000 === $agingByCurrency['IRR']['total'], 'IRR FIFO aging buckets' );
+mda_assert( 50000 === $agingByCurrency['IRT']['b60'] && 50000 === $agingByCurrency['IRT']['total'], 'IRT FIFO aging buckets' );
+mda_assert( 159000 === $aging['totals_by_currency']['IRR']['total'] && 50000 === $aging['totals_by_currency']['IRT']['total'], 'aging totals remain separated by currency' );
 
 echo "OK: journals, reversal, fiscal close/reopen, trial balance, balance sheet, FIFO aging, opening stock, stock count, backorder fulfilment by count, backup and Jalali passed.\n";
