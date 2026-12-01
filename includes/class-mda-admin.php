@@ -385,7 +385,7 @@ final class MDA_Admin {
      </label>
      <label>انبار مقصد
       <select name="warehouse_id" required>
-       <?php foreach($warehouses as $w): if((int)$w['is_active']): ?><option value="<?php echo (int)$w['id']; ?>" <?php selected((int)$draft['warehouse_id'],(int)$w['id']); ?>><?php echo esc_html($w['warehouse_name']); ?></option><?php endforeach; ?>
+       <?php foreach($warehouses as $w): if((int)$w['is_active']): ?><option value="<?php echo (int)$w['id']; ?>" <?php selected((int)$draft['warehouse_id'],(int)$w['id']); ?>><?php echo esc_html($w['warehouse_name']); ?></option><?php endif; endforeach; ?>
       </select>
      </label>
      <label>تاریخ <input type="date" name="document_date" value="<?php echo esc_attr($draft['document_date']); ?>" required></label></p>
