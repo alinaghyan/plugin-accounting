@@ -14,9 +14,10 @@ final class MDA_Outbox_Service {
    $scaled=self::scale_quantity($qty);$items[]=array('order_item_id'=>(int)$itemId,'product_id'=>(int)$item->get_product_id(),'variation_id'=>(int)$item->get_variation_id(),'name'=>(string)$item->get_name(),'sku'=>$product?$product->get_sku():null,'quantity_scaled'=>$scaled,'quantity_scale'=>1000000,'revenue_minor'=>self::money($item->get_total()),'tax_minor'=>self::money($item->get_total_tax()),);
   }
   $shipping=0;foreach($order->get_items('shipping') as $item)$shipping+=self::money($item->get_total());
-  $fees=0;foreach($order->get_items('fee') as $item)$fees+=self::money($item->get_total());
+  $fees=0;$feeDiscount=0;foreach($order->get_items('fee') as $item){$fee=self::signed_money($item->get_total());if($fee>=0)$fees+=$fee;else $feeDiscount+=-$fee;}
   $created=$order->get_date_created();$orderDate=$created?$created->date('Y-m-d'):current_time('Y-m-d');
   $payload=array('order_id'=>(int)$order->get_id(),'currency'=>$currency,'date'=>$orderDate,'warehouse_id'=>$warehouse,'channel'=>in_array($order->get_created_via(),array('mda_phone','mda_in_person'),true)?($order->get_created_via()==='mda_phone'?'phone':'in_person'):'website','customer'=>array('name'=>trim($order->get_billing_first_name().' '.$order->get_billing_last_name()),'phone'=>(string)$order->get_billing_phone(),'email'=>(string)$order->get_billing_email()),'created_by_user_id'=>(int)$order->get_meta('_mda_created_by_user_id',true),'items'=>$items,'shipping_minor'=>$shipping,'fees_minor'=>$fees,'tax_minor'=>self::money($order->get_total_tax()),'total_minor'=>self::money($order->get_total()),'idempotency_key'=>'wc-sale-'.$order->get_id().'-v1');
+  if($feeDiscount>0)$payload['fee_discount_minor']=$feeDiscount; // only when present, so snapshots of older orders stay identical
   $json=wp_json_encode($payload);$now=gmdate('Y-m-d H:i:s');$db=MDA_Database::connection();
   $q=$db->prepare('SELECT payload_json FROM mda_integration_outbox WHERE event_key=:key');$q->execute(array(':key'=>$payload['idempotency_key']));$existing=$q->fetchColumn();
   if($existing!==false){$old=json_decode((string)$existing,true);if(!is_array($old)||!hash_equals(hash('sha256',wp_json_encode($old)),hash('sha256',$json)))throw new RuntimeException('کلید سفارش قبلاً با snapshot متفاوتی وارد صف شده است.');return;}
@@ -75,6 +76,10 @@ final class MDA_Outbox_Service {
   $remaining=(int)$db->query("SELECT COUNT(*) FROM mda_integration_outbox WHERE status IN ('pending','failed') AND attempts<max_attempts")->fetchColumn();
   if($remaining>0&&!wp_next_scheduled('mda_process_outbox_batch'))wp_schedule_single_event(time()+60,'mda_process_outbox_batch');
   return$results;
+ }
+ /** Like money() but keeps the sign: WooCommerce fees are negative when used as discounts. */
+ private static function signed_money($value): int {
+  $raw=(string)wc_format_decimal($value,0);$negative=0===strpos($raw,'-');return $negative?-self::money(substr($raw,1)):self::money($raw);
  }
  private static function money($value): int {
   $raw=wc_format_decimal($value,0);if(!preg_match('/^-?\d+$/',(string)$raw))throw new InvalidArgumentException('مبلغ سفارش باید عدد صحیح در واحد پول فروشگاه باشد.');$n=filter_var($raw,FILTER_VALIDATE_INT);if(false===$n||$n<0)throw new InvalidArgumentException('مبلغ سفارش خارج از محدوده مجاز است.');return(int)$n;

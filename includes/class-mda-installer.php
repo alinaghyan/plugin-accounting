@@ -2,7 +2,7 @@
 defined( 'ABSPATH' ) || exit;
 
 final class MDA_Installer {
- public const SCHEMA_VERSION=22;
+ public const SCHEMA_VERSION=23;
  public static function activate(): void {
   if(!MDA_Database::is_available()) wp_die(esc_html__('برای نصب MaliDev Accounting باید افزونه PHP با نام PDO_SQLite فعال باشد.','malidev-accounting'),esc_html__('پیش‌نیاز نصب موجود نیست','malidev-accounting'),array('back_link'=>true));
   try { self::migrate(); MDA_Capabilities::add(); MDA_Capabilities::register_roles(); }
@@ -25,7 +25,7 @@ final class MDA_Installer {
   $pdo=MDA_Database::connection();
   $exists=(bool)$pdo->query("SELECT name FROM sqlite_master WHERE type='table' AND name='mda_settings'")->fetchColumn();
   $version=0;
-  if($exists){$q=$pdo->prepare("SELECT setting_value FROM mda_settings WHERE setting_key=:key");$q->execute(array(':key'=>'schema_version'));$version=(int)$q->fetchColumn();}
+  if($exists){$q=$pdo->prepare("SELECT setting_value FROM mda_settings WHERE setting_key=:key");$q->execute(array(':key'=>'schema_version'));$version=(int)$q->fetchColumn();$q->closeCursor();}
   $migrations=array(
    1=>array('001_initial.sql','فایل مهاجرت اولیه پیدا نشد.'),
    2=>array('002_parties-and-chart-of-accounts.sql','فایل مهاجرت طرف‌حساب و کدینگ پیدا نشد.'),
@@ -48,7 +48,8 @@ final class MDA_Installer {
    19=>array('019-price-history.sql','فایل مهاجرت تاریخچه قیمت پیدا نشد.'),
    20=>array('020-warehouses-transfers-suppliers.sql','فایل مهاجرت انبارها و تأمین‌کننده کالا پیدا نشد.'),
    21=>array('021-purchase-payment-cash-account-guard.sql','فایل مهاجرت کنترل حساب صندوق/بانک پرداخت خرید پیدا نشد.'),
-   22=>array('022-supplier-credit-notes-and-refunds.sql','فایل مهاجرت اعتبارنامه و استرداد وجه تأمین‌کننده پیدا نشد.')
+   22=>array('022-supplier-credit-notes-and-refunds.sql','فایل مهاجرت اعتبارنامه و استرداد وجه تأمین‌کننده پیدا نشد.'),
+   23=>array('023-order-reinstatement-review.sql','فایل مهاجرت بررسی سفارش‌های لغوشده و دوباره فعال‌شده پیدا نشد.')
   );
   foreach($migrations as $target=>$migration){
    if($version >= $target) continue;

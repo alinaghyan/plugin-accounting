@@ -125,4 +125,17 @@ mda_assert( (int) $tb['d'] === (int) $tb['c'], 'trial balance stays balanced' );
 $next = MDA_Sales_Service::post_order_payload( $sale_payload( 7003, 1 ) );
 mda_assert( 2000 === (int) $next['cogs_total_minor'], 'next sale uses stock and posts COGS immediately' );
 
+
+// Returning an on-demand line to stock carries its real fulfilment cost into the cost state (not zero).
+require_once dirname( __DIR__ ) . '/includes/class-mda-sales-return-service.php';
+$retLine = (int) $db->query( 'SELECT l.id FROM mda_sales_lines l JOIN mda_sales_documents s ON s.id=l.sales_document_id WHERE s.order_id=7002' )->fetchColumn();
+$retSale = (int) $db->query( 'SELECT id FROM mda_sales_documents WHERE order_id=7002' )->fetchColumn();
+$ret     = MDA_Sales_Return_Service::post( $retSale, array( array( 'sales_line_id' => $retLine, 'quantity_scaled' => 2000000 ) ), 'on-demand-return-0001', '2026-11-18' );
+mda_assert( 4000 === (int) $ret['cogs_reversed_minor'], 'on-demand return reverses fulfilment COGS' );
+$after = $db->query( 'SELECT quantity_scaled, average_cost_minor FROM mda_product_cost_state WHERE product_id=900' )->fetch();
+mda_assert( 2000 === (int) $after['average_cost_minor'], 'returned on-demand units keep their real unit cost' );
+$gl1300 = (int) $db->query( "SELECT SUM(e.debit_minor)-SUM(e.credit_minor) FROM mda_journal_entries e JOIN mda_accounts a ON a.id=e.account_id WHERE a.account_code='1300'" )->fetchColumn();
+$valued = intdiv( (int) $after['quantity_scaled'] * (int) $after['average_cost_minor'], 1000000 );
+mda_assert( $gl1300 === $valued, 'inventory GL equals cost-state valuation after the return' );
+
 echo "OK: balance guard, immutable general ledger, closed-period trigger, site fingerprint, on-demand backorder and fulfilment COGS passed.\n";

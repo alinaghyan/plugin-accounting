@@ -36,16 +36,16 @@ final class MDA_Sales_Return_Service {
     $issuedQty=(int)$original['quantity_scaled']-$openBo-$cancelledBo;$issuedCogs=self::safeAdd((int)$original['cogs_minor'],$boRow?(int)$boRow['fulfilled_cogs']:0);
     $remainingIssued=$issuedQty-((int)$prior['qty']-$cancelledBo);$cogsLeft=$issuedCogs-(int)$prior['cogs'];
     $cogs=$toStock<1?0:($toStock>=$remainingIssued?$cogsLeft:min($cogsLeft,self::mulDivRound($toStock,$issuedCogs,max(1,$issuedQty))));
-    $scale=(int)$original['quantity_scale'];$newQty=0;$newAverage=0;
+    $scale=(int)$original['quantity_scale'];$newQty=0;$newAverage=0;$unitIn=(int)$original['unit_cost_minor'];
     if($toStock>0){
     $stock->execute(array(':product'=>$original['product_id'],':variation'=>$original['variation_id'],':warehouse'=>$sale['warehouse_id']));$stockRow=$stock->fetch();$balance=(int)$stockRow['qty'];
     $state->execute(array(':product'=>$original['product_id'],':variation'=>$original['variation_id'],':warehouse'=>$sale['warehouse_id']));$cost=$state->fetch();
     if(!$cost||(int)$cost['quantity_scale']!==$scale||(int)$stockRow['scales']!==1||(int)$cost['quantity_scaled']!==$balance||$cost['currency_code']!==$sale['currency_code'])throw new RuntimeException('وضعیت کاردکس یا بهای تمام‌شده این کالا ناسازگار است؛ مرجوعی متوقف شد.');
     if($toStock>PHP_INT_MAX-$balance)throw new OverflowException('موجودی پس از مرجوعی از ظرفیت عددی بیشتر می‌شود.');
-    $newQty=$balance+$toStock;$newAverage=self::weightedAverage($balance,(int)$cost['average_cost_minor'],$toStock,(int)$original['unit_cost_minor']);
+    $newQty=$balance+$toStock;$unitIn=$boRow?self::unitFromTotal($cogs,$toStock,$scale):(int)$original['unit_cost_minor'];$newAverage=self::weightedAverage($balance,(int)$cost['average_cost_minor'],$toStock,$unitIn);
     }
     $productTotal=self::safeAdd($productTotal,$revenue);$taxTotal=self::safeAdd($taxTotal,$tax);$cogsTotal=self::safeAdd($cogsTotal,$cogs);
-    $prepared[]=array('source'=>$original,'qty'=>$qty,'to_stock'=>$toStock,'from_backorder'=>$fromBackorder,'backorder_id'=>$boRow?(int)$boRow['id']:0,'scale'=>$scale,'revenue'=>$revenue,'tax'=>$tax,'cogs'=>$cogs,'unit'=>(int)$original['unit_cost_minor'],'new_qty'=>$newQty,'new_average'=>$newAverage);
+    $prepared[]=array('source'=>$original,'qty'=>$qty,'to_stock'=>$toStock,'from_backorder'=>$fromBackorder,'backorder_id'=>$boRow?(int)$boRow['id']:0,'scale'=>$scale,'revenue'=>$revenue,'tax'=>$tax,'cogs'=>$cogs,'unit'=>(int)$original['unit_cost_minor'],'unit_in'=>$unitIn,'new_qty'=>$newQty,'new_average'=>$newAverage);
    }
    $total=self::safeAdd($productTotal,$taxTotal);if($total<1)throw new RuntimeException('مبلغ مرجوعی باید مثبت باشد.');
    $number='MDA-SRET-'.gmdate('Ymd').'-'.strtoupper(bin2hex(random_bytes(4)));
@@ -65,7 +65,7 @@ final class MDA_Sales_Return_Service {
    foreach($prepared as $item){$line=$item['source'];$insert->execute(array(':return'=>$returnId,':line'=>$line['id'],':product'=>$line['product_id'],':variation'=>$line['variation_id'],':qty'=>$item['qty'],':scale'=>$item['scale'],':revenue'=>$item['revenue'],':tax'=>$item['tax'],':cogs'=>$item['cogs'],':unit'=>$item['unit'],':now'=>$now));
     if($item['from_backorder']>0)$db->prepare("INSERT INTO mda_backorder_fulfilments (backorder_line_id,source_type,source_id,quantity_scaled,unit_cost_minor,cogs_minor,accounting_document_id,idempotency_key,created_at) VALUES (:bo,'cancel',:src,:qty,0,0,NULL,:key,:now)")->execute(array(':bo'=>$item['backorder_id'],':src'=>(string)$returnId,':qty'=>$item['from_backorder'],':key'=>'backorder-cancel-'.$returnId.'-'.$line['id'],':now'=>$now));
     if($item['to_stock']<1)continue;
-    $movement->execute(array(':product'=>$line['product_id'],':variation'=>$line['variation_id'],':warehouse'=>$sale['warehouse_id'],':qty'=>$item['to_stock'],':scale'=>$item['scale'],':unit'=>$item['unit'],':currency'=>$sale['currency_code'],':source'=>(string)$returnId,':key'=>'customer-return-'.$returnId.'-'.$line['id'],':now'=>$now,':user'=>get_current_user_id()?:null));
+    $movement->execute(array(':product'=>$line['product_id'],':variation'=>$line['variation_id'],':warehouse'=>$sale['warehouse_id'],':qty'=>$item['to_stock'],':scale'=>$item['scale'],':unit'=>$item['unit_in'],':currency'=>$sale['currency_code'],':source'=>(string)$returnId,':key'=>'customer-return-'.$returnId.'-'.$line['id'],':now'=>$now,':user'=>get_current_user_id()?:null));
     $update->execute(array(':qty'=>$item['new_qty'],':average'=>$item['new_average'],':now'=>$now,':product'=>$line['product_id'],':variation'=>$line['variation_id'],':warehouse'=>$sale['warehouse_id']));if($update->rowCount()!==1)throw new RuntimeException('به‌روزرسانی میانگین موزون پس از مرجوعی انجام نشد.');
    }
    $db->prepare("INSERT INTO mda_audit_logs (user_id,action,object_type,object_id,after_json,created_at) VALUES (:user,'sales_return_posted','sales_return',:id,:json,:now)")->execute(array(':user'=>get_current_user_id()?:null,':id'=>(string)$returnId,':json'=>wp_json_encode(array('sale_id'=>$saleId,'total_minor'=>$total,'cogs_reversed_minor'=>$cogsTotal,'journal_id'=>$journalId)),':now'=>$now));
@@ -84,6 +84,12 @@ final class MDA_Sales_Return_Service {
  public static function return_lines(int $returnId):array {$q=MDA_Database::connection()->prepare('SELECT rl.*,l.product_name_snapshot,l.sku_snapshot FROM mda_sales_return_lines rl JOIN mda_sales_lines l ON l.id=rl.sales_line_id WHERE rl.sales_return_id=:id');$q->execute(array(':id'=>$returnId));return$q->fetchAll();}
  private static function safeAdd(int $a,int $b):int {if($b>0&&$a>PHP_INT_MAX-$b)throw new OverflowException('مجموع مبلغ مرجوعی بیش از ظرفیت عدد صحیح است.');return$a+$b;}
  private static function mulDivRound(int $a,int $b,int $d):int {if($a<0||$b<0||$d<1||($a>0&&$b>intdiv(PHP_INT_MAX,$a)))throw new OverflowException('محاسبه مبلغ مرجوعی بیش از ظرفیت است.');$v=$a*$b;$q=intdiv($v,$d);$r=$v%$d;if($r>=intdiv($d,2)+($d%2))$q++;return$q;}
+ /** Per-unit cost (per $scale) of $qty scaled units whose total cost is $total; lines that were (partly) supplied on demand carry their real cost only in fulfilment COGS. */
+ private static function unitFromTotal(int $total,int $qty,int $scale):int {
+  if($total<=0||$qty<1||$scale<1)return 0;$whole=intdiv($total,$qty);$rest=$total%$qty;
+  if($whole>intdiv(PHP_INT_MAX,$scale))throw new OverflowException('محاسبه بهای واحد مرجوعی بیش از ظرفیت است.');
+  return $whole*$scale+self::mulDivRound($rest,$scale,$qty);
+ }
  private static function weightedAverage(int $oldQty,int $oldCost,int $newQty,int $newCost):int {
   if($newQty<1||$oldQty<0||$oldCost<0||$newCost<0)throw new InvalidArgumentException('ورودی میانگین موزون معتبر نیست.');
   if($oldQty===0)return$newCost;if($newQty>PHP_INT_MAX-$oldQty)throw new OverflowException('مقدار موجودی بیش از ظرفیت است.');$total=$oldQty+$newQty;if($total<=$oldQty)throw new OverflowException('مقدار موجودی بیش از ظرفیت است.');
@@ -107,8 +113,9 @@ final class MDA_Sales_Refund_Service {
    $paid=$db->prepare('SELECT COALESCE(SUM(amount_minor),0) FROM mda_sales_refunds WHERE sales_return_id=:id');$paid->execute(array(':id'=>$returnId));$already=(int)$paid->fetchColumn();if($amount>(int)$ret['total_minor']-$already)throw new InvalidArgumentException('مجموع استردادها نمی‌تواند از مبلغ مرجوعی بیشتر شود.');
    $ar=$db->prepare("SELECT id FROM mda_accounts WHERE account_code='1200' AND account_type='asset' AND is_active=1 AND archived_at IS NULL AND is_control=1");$ar->execute();$arId=(int)$ar->fetchColumn();if(!$arId)throw new RuntimeException('حساب دریافتنی مشتریان تنظیم نشده است.');
    $mapping=$db->prepare("SELECT 1 FROM mda_party_control_accounts WHERE role_key='customer' AND account_id=:id");$mapping->execute(array(':id'=>$arId));if(!$mapping->fetchColumn())throw new RuntimeException('حساب دریافتنی به تفصیلی مشتریان متصل نیست.');
-   $credit=$db->prepare('SELECT COALESCE(SUM(credit_minor),0)-COALESCE(SUM(debit_minor),0) FROM mda_journal_entries WHERE account_id=:account AND party_id=:party');$credit->execute(array(':account'=>$arId,':party'=>$ret['party_id']));$available=(int)$credit->fetchColumn();if($amount>$available)throw new RuntimeException('موجودی بستانکاری مشتری برای استرداد وجه کافی نیست؛ ابتدا مانده حساب مشتری را بررسی کنید.');
-   $cash=$db->prepare("SELECT id FROM mda_accounts WHERE id=:id AND account_type='asset' AND is_active=1 AND archived_at IS NULL AND is_control=0");$cash->execute(array(':id'=>$cashAccountId));if(!$cash->fetchColumn())throw new InvalidArgumentException('حساب صندوق/بانک فعال نیست.');
+   $credit=$db->prepare("SELECT COALESCE(SUM(j.credit_minor),0)-COALESCE(SUM(j.debit_minor),0) FROM mda_journal_entries j JOIN mda_documents d ON d.id=j.document_id WHERE j.account_id=:account AND j.party_id=:party AND d.currency_code=:currency AND d.document_status IN ('posted','voided')");$credit->execute(array(':account'=>$arId,':party'=>$ret['party_id'],':currency'=>$ret['currency_code']));$available=(int)$credit->fetchColumn();if($amount>$available)throw new RuntimeException('موجودی بستانکاری مشتری برای استرداد وجه کافی نیست؛ ابتدا مانده حساب مشتری را بررسی کنید.');
+   $cash=$db->prepare("SELECT id FROM mda_accounts WHERE id=:id AND account_code GLOB '11*' AND account_type='asset' AND is_active=1 AND archived_at IS NULL AND is_control=0 AND allow_manual_entry=1");$cash->execute(array(':id'=>$cashAccountId));if(!$cash->fetchColumn())throw new InvalidArgumentException('حساب پرداخت باید صندوق یا بانک فعال (گروه 11) باشد.');
+   $funds=$db->prepare("SELECT COALESCE(SUM(j.debit_minor),0)-COALESCE(SUM(j.credit_minor),0) FROM mda_journal_entries j JOIN mda_documents d ON d.id=j.document_id WHERE j.account_id=:account AND d.currency_code=:currency AND d.document_status IN ('posted','voided')");$funds->execute(array(':account'=>$cashAccountId,':currency'=>$ret['currency_code']));if((int)$funds->fetchColumn()<$amount)throw new RuntimeException('موجودی صندوق/بانک انتخاب‌شده برای این استرداد کافی نیست.');
    $number='MDA-SRF-'.gmdate('Ymd').'-'.strtoupper(bin2hex(random_bytes(4)));
    $doc=$db->prepare("INSERT INTO mda_documents (document_number,document_type,document_status,party_id,source_type,source_id,idempotency_key,payload_hash,currency_code,amount_scale,document_date,description,created_by,created_at,posted_at) VALUES (:number,'customer_refund','posted',:party,'sales_refund',:source,:key,:hash,:currency,1,:date,:description,:user,:now,:now)");
    $doc->execute(array(':number'=>$number,':party'=>$ret['party_id'],':source'=>(string)$returnId,':key'=>'sales-refund-journal-'.$key,':hash'=>$hash,':currency'=>$ret['currency_code'],':date'=>$date,':description'=>'استرداد وجه بابت مرجوعی '.$ret['return_number'],':user'=>get_current_user_id()?:null,':now'=>$now));$journalId=(int)$db->lastInsertId();
@@ -122,10 +129,10 @@ final class MDA_Sales_Refund_Service {
   });
  }
  public static function summary(int $returnId):array {
-  $db=MDA_Database::connection();$q=$db->prepare('SELECT id,total_minor,party_id FROM mda_sales_returns WHERE id=:id');$q->execute(array(':id'=>$returnId));$ret=$q->fetch();if(!$ret)throw new RuntimeException('سند مرجوعی پیدا نشد.');
+  $db=MDA_Database::connection();$q=$db->prepare('SELECT id,total_minor,party_id,currency_code FROM mda_sales_returns WHERE id=:id');$q->execute(array(':id'=>$returnId));$ret=$q->fetch();if(!$ret)throw new RuntimeException('سند مرجوعی پیدا نشد.');
   $q=$db->prepare('SELECT COALESCE(SUM(amount_minor),0) FROM mda_sales_refunds WHERE sales_return_id=:id');$q->execute(array(':id'=>$returnId));$refunded=(int)$q->fetchColumn();
   $q=$db->prepare("SELECT id FROM mda_accounts WHERE account_code='1200' AND account_type='asset' AND is_active=1 AND archived_at IS NULL AND is_control=1");$q->execute();$arId=(int)$q->fetchColumn();$credit=0;
-  if($arId){$q=$db->prepare('SELECT COALESCE(SUM(credit_minor),0)-COALESCE(SUM(debit_minor),0) FROM mda_journal_entries WHERE account_id=:account AND party_id=:party');$q->execute(array(':account'=>$arId,':party'=>$ret['party_id']));$credit=max(0,(int)$q->fetchColumn());}
+  if($arId){$q=$db->prepare("SELECT COALESCE(SUM(j.credit_minor),0)-COALESCE(SUM(j.debit_minor),0) FROM mda_journal_entries j JOIN mda_documents d ON d.id=j.document_id WHERE j.account_id=:account AND j.party_id=:party AND d.currency_code=:currency AND d.document_status IN ('posted','voided')");$q->execute(array(':account'=>$arId,':party'=>$ret['party_id'],':currency'=>$ret['currency_code']));$credit=max(0,(int)$q->fetchColumn());}
   $remaining=(int)$ret['total_minor']-$refunded;return array('return_total_minor'=>(int)$ret['total_minor'],'refunded_minor'=>$refunded,'remaining_minor'=>$remaining,'customer_credit_minor'=>$credit,'available_minor'=>min($remaining,$credit));
  }
  public static function refunds(int $returnId):array {$q=MDA_Database::connection()->prepare('SELECT f.*,a.account_code,a.account_name,d.document_number AS accounting_document_number FROM mda_sales_refunds f JOIN mda_accounts a ON a.id=f.cash_account_id JOIN mda_documents d ON d.id=f.accounting_document_id WHERE f.sales_return_id=:id ORDER BY f.id DESC');$q->execute(array(':id'=>$returnId));return$q->fetchAll();}

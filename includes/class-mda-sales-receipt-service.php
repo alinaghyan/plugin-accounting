@@ -12,10 +12,10 @@ final class MDA_Sales_Receipt_Service {
    if($existing){if(!hash_equals((string)$existing['payload_hash'],$hash))throw new RuntimeException('کلید یکتا برای دریافت متفاوتی استفاده شده است.');return array('receipt_id'=>(int)$existing['id'],'accounting_document_id'=>(int)$existing['accounting_document_id'],'duplicate'=>true);}
    $q=$db->prepare("SELECT * FROM mda_sales_documents WHERE id=:id AND status='posted'");$q->execute(array(':id'=>$saleId));$sale=$q->fetch();if(!$sale)throw new RuntimeException('سند فروش قطعی پیدا نشد.');
    $closed=$db->prepare("SELECT 1 FROM mda_financial_periods WHERE status='closed' AND :date BETWEEN starts_on AND ends_on LIMIT 1");$closed->execute(array(':date'=>$date));if($closed->fetchColumn())throw new RuntimeException('ثبت دریافت در دوره مالی بسته‌شده مجاز نیست.');
-   $paid=$db->prepare('SELECT COALESCE(SUM(amount_minor),0) FROM mda_sales_receipts WHERE sales_document_id=:id');$paid->execute(array(':id'=>$saleId));$received=(int)$paid->fetchColumn();
-   if($amount>(int)$sale['total_minor']-$received)throw new InvalidArgumentException('مجموع دریافت‌ها نمی‌تواند از مانده فاکتور فروش بیشتر شود.');
+   $open=self::open_amount($db,$saleId,(int)$sale['total_minor']);
+   if($amount>$open)throw new InvalidArgumentException('مجموع دریافت‌ها نمی‌تواند از مانده فاکتور فروش (پس از کسر مرجوعی‌ها) بیشتر شود.');
    if($sale['currency_code']!=='IRR'&&$sale['currency_code']!=='IRT')throw new RuntimeException('واحد پول این فروش برای ثبت دریافت پشتیبانی نمی‌شود.');
-   $cash=$db->prepare("SELECT id FROM mda_accounts WHERE id=:id AND account_type='asset' AND is_active=1 AND archived_at IS NULL AND is_control=0");$cash->execute(array(':id'=>$cashAccountId));if(!$cash->fetchColumn())throw new InvalidArgumentException('حساب انتخاب‌شده صندوق/بانک فعال نیست.');
+   $cash=$db->prepare("SELECT id FROM mda_accounts WHERE id=:id AND account_code GLOB '11*' AND account_type='asset' AND is_active=1 AND archived_at IS NULL AND is_control=0 AND allow_manual_entry=1");$cash->execute(array(':id'=>$cashAccountId));if(!$cash->fetchColumn())throw new InvalidArgumentException('حساب انتخاب‌شده باید صندوق یا بانک فعال (گروه 11) باشد.');
    $ar=$db->prepare("SELECT id FROM mda_accounts WHERE account_code='1200' AND account_type='asset' AND is_active=1 AND archived_at IS NULL AND is_control=1");$ar->execute();$arId=(int)$ar->fetchColumn();if(!$arId)throw new RuntimeException('حساب دریافتنی مشتریان تنظیم نشده است.');
    $mapping=$db->prepare("SELECT 1 FROM mda_party_control_accounts WHERE role_key='customer' AND account_id=:id");$mapping->execute(array(':id'=>$arId));if(!$mapping->fetchColumn())throw new RuntimeException('حساب دریافتنی به تفصیلی مشتریان متصل نیست.');
    $number='MDA-REC-'.gmdate('Ymd').'-'.strtoupper(bin2hex(random_bytes(4)));
@@ -32,7 +32,13 @@ final class MDA_Sales_Receipt_Service {
  }
  public static function summary(int $saleId):array {
   $db=MDA_Database::connection();$q=$db->prepare('SELECT total_minor FROM mda_sales_documents WHERE id=:id');$q->execute(array(':id'=>$saleId));$total=$q->fetchColumn();if(false===$total)throw new RuntimeException('سند فروش پیدا نشد.');
-  $q=$db->prepare('SELECT COALESCE(SUM(amount_minor),0) FROM mda_sales_receipts WHERE sales_document_id=:id');$q->execute(array(':id'=>$saleId));$received=(int)$q->fetchColumn();return array('total_minor'=>(int)$total,'received_minor'=>$received,'receivable_minor'=>(int)$total-$received);
+  $q=$db->prepare('SELECT COALESCE(SUM(amount_minor),0) FROM mda_sales_receipts WHERE sales_document_id=:id');$q->execute(array(':id'=>$saleId));$received=(int)$q->fetchColumn();return array('total_minor'=>(int)$total,'received_minor'=>$received,'receivable_minor'=>max(0,self::open_amount($db,$saleId,(int)$total)));
+ }
+ /** What the customer still owes on one sale: total − receipts − returns + refunds already paid back. */
+ private static function open_amount(PDO $db,int $saleId,int $total):int {
+  $q=$db->prepare('SELECT (SELECT COALESCE(SUM(amount_minor),0) FROM mda_sales_receipts WHERE sales_document_id=:a),(SELECT COALESCE(SUM(total_minor),0) FROM mda_sales_returns WHERE sales_document_id=:b),(SELECT COALESCE(SUM(amount_minor),0) FROM mda_sales_refunds WHERE sales_document_id=:c)');
+  $q->execute(array(':a'=>$saleId,':b'=>$saleId,':c'=>$saleId));$r=$q->fetch(PDO::FETCH_NUM);$q->closeCursor();
+  return $total-(int)$r[0]-(int)$r[1]+(int)$r[2];
  }
  public static function all(int $limit=100):array {
   return MDA_Database::connection()->query('SELECT s.id,s.document_number,s.order_id,s.document_date,s.currency_code,s.total_minor,s.source_type,p.display_name,p.phone,COALESCE(SUM(r.amount_minor),0) received_minor FROM mda_sales_documents s JOIN mda_parties p ON p.id=s.party_id LEFT JOIN mda_sales_receipts r ON r.sales_document_id=s.id GROUP BY s.id ORDER BY s.id DESC LIMIT '.max(1,min(500,$limit)))->fetchAll();

@@ -201,7 +201,7 @@ final class MDA_Admin_Pages {
 			echo '<tr><td>' . (int) $l['entry_number'] . '</td><td>' . esc_html( $l['account_code'] . ' ' . $l['account_name'] ) . '</td><td>' . esc_html( (string) $l['party_name'] ) . '</td><td>' . esc_html( self::money( (int) $l['debit_minor'] ) ) . '</td><td>' . esc_html( self::money( (int) $l['credit_minor'] ) ) . '</td><td>' . esc_html( (string) $l['memo'] ) . '</td></tr>';
 		}
 		echo '</tbody></table>';
-		if ( 'posted' === $doc['document_status'] && empty( $doc['reversal_document_id'] ) && current_user_can( MDA_Capabilities::VOID_DOCUMENTS ) && in_array( $doc['document_type'], array( 'manual', 'opening', 'cash', 'expense', 'transfer', 'stock_count', 'opening_stock' ), true ) ) {
+		if ( 'posted' === $doc['document_status'] && empty( $doc['reversal_document_id'] ) && current_user_can( MDA_Capabilities::VOID_DOCUMENTS ) && in_array( $doc['document_type'], MDA_Journal_Service::REVERSIBLE_TYPES, true ) ) {
 			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" class="mda-inline">';
 			wp_nonce_field( 'mda_void_document_' . $id );
 			echo '<input type="hidden" name="action" value="mda_void_document"><input type="hidden" name="document_id" value="' . (int) $id . '">';

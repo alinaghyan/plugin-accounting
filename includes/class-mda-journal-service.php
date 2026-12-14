@@ -9,6 +9,9 @@ defined( 'ABSPATH' ) || exit;
 
 final class MDA_Journal_Service {
 
+	/** Document types that may be voided with a mirror journal. */
+	public const REVERSIBLE_TYPES = array( 'manual', 'opening' );
+
 	/**
 	 * Posts a manual (or opening) journal entered by an accountant.
 	 *
@@ -61,9 +64,10 @@ final class MDA_Journal_Service {
 				if ( ! empty( $doc['reversal_document_id'] ) || 'reversal' === $doc['document_type'] ) {
 					throw new RuntimeException( 'این سند قبلاً برگشت خورده یا خودش سند برگشتی است.' );
 				}
-				$guarded = array( 'sale', 'purchase', 'sales_return', 'purchase_return', 'backorder_cogs' );
-				if ( in_array( $doc['document_type'], $guarded, true ) ) {
-					throw new RuntimeException( 'اسناد فروش، خرید و مرجوعی به انبار و تفصیلی‌ها گره خورده‌اند؛ برای اصلاح آن‌ها از مرجوعی یا سند اصلاحی استفاده کنید.' );
+				// Only free-standing journals can be voided here. Every other type is tied to a subledger
+				// (receipts, payments, cheques, gateway, stock ledger) that a journal mirror would not undo.
+				if ( ! in_array( $doc['document_type'], self::REVERSIBLE_TYPES, true ) ) {
+					throw new RuntimeException( 'این سند به دفتر فرعی (فروش، خرید، دریافت/پرداخت، چک، درگاه یا کاردکس انبار) گره خورده است و ابطال دستی آن دو دفتر را ناهماهنگ می‌کند؛ برای اصلاح، از مرجوعی، سند اصلاحی یا انبارگردانی جدید استفاده کنید.' );
 				}
 				$l = $db->prepare( 'SELECT account_id, party_id, debit_minor, credit_minor, memo FROM mda_journal_entries WHERE document_id = :id ORDER BY entry_number' );
 				$l->execute( array( ':id' => $document_id ) );
@@ -146,51 +150,62 @@ final class MDA_Journal_Service {
 				if ( $pending > 0 ) {
 					throw new RuntimeException( 'پیش از بستن دوره، رویدادهای صف حسابداری (' . $pending . ' مورد) باید پردازش یا تعیین تکلیف شوند.' );
 				}
-				$document = null;
+				$documents = array();
 				if ( $with_closing_entry ) {
+					// One closing document per currency: IRR and IRT amounts must never be added together.
 					$b = $db->prepare(
-						"SELECT a.id, a.account_type, SUM(e.debit_minor) - SUM(e.credit_minor) AS balance
+						"SELECT a.id, d.currency_code, SUM(e.debit_minor) - SUM(e.credit_minor) AS balance
 						FROM mda_journal_entries e JOIN mda_documents d ON d.id = e.document_id JOIN mda_accounts a ON a.id = e.account_id
 						WHERE d.document_status IN ('posted','voided') AND d.document_date BETWEEN :s AND :e AND a.account_type IN ('income','expense')
-						GROUP BY a.id HAVING balance <> 0"
+						GROUP BY a.id, d.currency_code HAVING balance <> 0 ORDER BY d.currency_code, a.id"
 					);
 					$b->execute( array( ':s' => $period['starts_on'], ':e' => $period['ends_on'] ) );
-					$lines = array();
-					$net   = 0;
+					$by_currency = array();
 					foreach ( $b->fetchAll() as $row ) {
-						$bal  = (int) $row['balance'];
-						$net += $bal;
-						$lines[] = array(
-							'account_id'   => (int) $row['id'],
-							'debit_minor'  => $bal < 0 ? -$bal : 0,
-							'credit_minor' => $bal > 0 ? $bal : 0,
-							'memo'         => 'بستن حساب موقت',
-						);
+						$by_currency[ (string) $row['currency_code'] ][] = $row;
 					}
-					if ( $lines ) {
-						$retained = (int) $db->query( "SELECT id FROM mda_accounts WHERE account_code = '3200'" )->fetchColumn();
+					$retained = (int) $db->query( "SELECT id FROM mda_accounts WHERE account_code = '3200'" )->fetchColumn();
+					$c        = $db->prepare( "SELECT COUNT(*) FROM mda_documents WHERE document_type = 'closing' AND source_id = :p AND currency_code = :c" );
+					foreach ( $by_currency as $currency => $rows ) {
+						$lines = array();
+						$net   = 0;
+						foreach ( $rows as $row ) {
+							$bal  = (int) $row['balance'];
+							$net += $bal;
+							$lines[] = array(
+								'account_id'   => (int) $row['id'],
+								'debit_minor'  => $bal < 0 ? -$bal : 0,
+								'credit_minor' => $bal > 0 ? $bal : 0,
+								'memo'         => 'بستن حساب موقت',
+							);
+						}
 						if ( $net > 0 ) {
 							$lines[] = array( 'account_id' => $retained, 'debit_minor' => $net, 'credit_minor' => 0, 'memo' => 'زیان دوره' );
 						} elseif ( $net < 0 ) {
 							$lines[] = array( 'account_id' => $retained, 'debit_minor' => 0, 'credit_minor' => -$net, 'memo' => 'سود دوره' );
 						}
-						$document = MDA_Ledger_Service::post_document(
+						$c->execute( array( ':p' => (string) $period_id, ':c' => $currency ) );
+						$seq = 1 + (int) $c->fetchColumn();
+						$c->closeCursor();
+						$documents[ $currency ] = MDA_Ledger_Service::post_document(
 							array(
 								'document_type'   => 'closing',
-								'idempotency_key' => 'period-closing-' . $period_id . '-' . ( 1 + (int) $db->query( "SELECT COUNT(*) FROM mda_documents WHERE document_type = 'closing' AND source_id = '" . (int) $period_id . "'" )->fetchColumn() ),
+								'idempotency_key' => 'period-closing-' . $period_id . '-' . ( 'IRR' === $currency ? '' : strtolower( $currency ) . '-' ) . $seq,
 								'document_date'   => $period['ends_on'],
+								'currency_code'   => $currency,
 								'source_type'     => 'period',
 								'source_id'       => (string) $period_id,
-								'description'     => 'سند اختتامیه حساب‌های موقت ' . $period['period_name'],
+								'description'     => 'سند اختتامیه حساب‌های موقت ' . $period['period_name'] . ' (' . $currency . ')',
 							),
 							$lines
 						);
 					}
 				}
+				$document = $documents ? reset( $documents ) : null;
 				$u = $db->prepare( "UPDATE mda_financial_periods SET status = 'closed', closed_by = :u, closed_at = :now WHERE id = :id" );
 				$u->execute( array( ':u' => get_current_user_id() ?: null, ':now' => gmdate( 'Y-m-d H:i:s' ), ':id' => $period_id ) );
-				self::audit( $db, 'period_closed', (string) $period_id, array( 'closing_document' => $document['document_id'] ?? null ) );
-				return array( 'period_id' => $period_id, 'closing_document_id' => $document['document_id'] ?? null );
+				self::audit( $db, 'period_closed', (string) $period_id, array( 'closing_documents' => array_map( static fn( $d ) => $d['document_id'], $documents ) ) );
+				return array( 'period_id' => $period_id, 'closing_document_id' => $document['document_id'] ?? null, 'closing_document_ids' => array_map( static fn( $d ) => $d['document_id'], $documents ) );
 			}
 		);
 	}

@@ -39,6 +39,10 @@ final class MDA_Order_Adjustment_Service {
 				}
 			}
 		}
+		if ( 'cancel' === $type ) {
+			// Each cancel after a reactivation is its own cycle, so a second cancel is not swallowed by the first.
+			$refund_id = self::reinstatement_count( MDA_Database::connection(), $order_id );
+		}
 		$payload = array(
 			'order_id'  => $order_id,
 			'type'      => $type,
@@ -154,6 +158,43 @@ final class MDA_Order_Adjustment_Service {
 			)
 		);
 		return array( 'status' => $status, 'return_id' => $return_id, 'message' => $message );
+	}
+
+	/**
+	 * A WooCommerce order that the accounting already returned because of a cancel/full refund was
+	 * moved back to a sale status. The posted sale cannot be re-issued automatically (one sale per
+	 * order), so the order is put on the accountant's review list instead of silently staying returned.
+	 *
+	 * @param WC_Order $order
+	 */
+	public static function flag_reactivation( $order ): void {
+		if ( ! $order || ! is_object( $order ) || ! method_exists( $order, 'get_id' ) ) {
+			return;
+		}
+		$order_id = (int) $order->get_id();
+		$db       = MDA_Database::connection();
+		$q        = $db->prepare( "SELECT COUNT(*) FROM mda_order_adjustments WHERE order_id = :o AND adjustment_type = 'cancel' AND status = 'applied'" );
+		$q->execute( array( ':o' => $order_id ) );
+		$cancels = (int) $q->fetchColumn();
+		$reinstated = self::reinstatement_count( $db, $order_id );
+		if ( $cancels <= $reinstated ) {
+			return;
+		}
+		self::record(
+			$db,
+			$order_id,
+			'reinstate',
+			$reinstated + 1,
+			null,
+			'needs_review',
+			'سفارش پس از لغو/استرداد کامل دوباره فعال شد، ولی در حسابداری مرجوع‌شده باقی مانده است. فروش دوباره این سفارش را با سند اصلاحی (یا ثبت فروش جدید) وارد کنید.'
+		);
+	}
+
+	private static function reinstatement_count( PDO $db, int $order_id ): int {
+		$q = $db->prepare( "SELECT COUNT(*) FROM mda_order_adjustments WHERE order_id = :o AND adjustment_type = 'reinstate'" );
+		$q->execute( array( ':o' => $order_id ) );
+		return (int) $q->fetchColumn();
 	}
 
 	public static function needing_review( int $limit = 100 ): array {

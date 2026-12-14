@@ -12,6 +12,11 @@ final class MDA_Sales_Service {
   $items=$payload['items']??array();
   if(!is_array($items)||!count($items)||count($items)>500) throw new InvalidArgumentException('سفارش باید حداقل یک ردیف کالای معتبر داشته باشد.');
   $hash=hash('sha256',wp_json_encode($payload));
+  // Negative WooCommerce fees (discount/wallet/payment-method discounts) reduce product revenue line by line,
+  // so later returns refund the discounted price and the sale still balances.
+  $discount=(int)($payload['fee_discount_minor']??0);if((int)($payload['fees_minor']??0)<0){$discount=self::safeAdd($discount,-(int)$payload['fees_minor']);$payload['fees_minor']=0;}
+  if($discount<0)throw new InvalidArgumentException('مبلغ تخفیف سفارش نمی‌تواند منفی باشد.');
+  if($discount>0)$items=self::allocate_discount($items,$discount);
   return MDA_Database::transaction(static function(PDO $db) use($payload,$orderId,$currency,$key,$date,$items,$hash): array {
    $existing=$db->prepare('SELECT id,document_number,accounting_document_id,payload_hash FROM mda_sales_documents WHERE order_id=:id OR idempotency_key=:key LIMIT 1');
    $existing->execute(array(':id'=>$orderId,':key'=>$key));$found=$existing->fetch();
@@ -91,6 +96,17 @@ final class MDA_Sales_Service {
   $db->prepare("INSERT OR IGNORE INTO mda_party_roles (party_id,role_key,created_at) VALUES (:id,'customer',:now)")->execute(array(':id'=>$id,':now'=>$now));
   return$id;
  }
+ /** Spreads $discount over item revenue in proportion to each line (largest remainder), never below zero. */
+ private static function allocate_discount(array $items,int $discount): array {
+  $total=0;foreach($items as $item){$rev=(int)($item['revenue_minor']??-1);if($rev<0)throw new InvalidArgumentException('ردیف کالا یا مقدار فروش معتبر نیست.');$total=self::safeAdd($total,$rev);}
+  if($discount>$total)throw new InvalidArgumentException('تخفیف سفارش از جمع مبلغ کالاها بیشتر است؛ ثبت حسابداری نیازمند بررسی دستی است.');
+  $shares=array();$rests=array();$used=0;
+  foreach($items as $i=>$item){$rev=(int)$item['revenue_minor'];$share=$total>0?self::mulDivFloor($discount,$rev,$total):0;$shares[$i]=$share;$rests[$i]=$total>0?($discount*1.0*$rev/$total)-$share:0;$used+=$share;}
+  arsort($rests);foreach(array_keys($rests) as $i){if($used>=$discount)break;if($shares[$i]<(int)$items[$i]['revenue_minor']){$shares[$i]++;$used++;}}
+  foreach($items as $i=>$item)$items[$i]['revenue_minor']=(int)$item['revenue_minor']-$shares[$i];
+  return$items;
+ }
+ private static function mulDivFloor(int $a,int $b,int $d):int {if($b>0&&$a>intdiv(PHP_INT_MAX,$b)){return (int)floor($a/$d*$b);}return intdiv($a*$b,$d);}
  private static function accounts(PDO $db,array $codes): array {$out=array();$q=$db->prepare('SELECT id FROM mda_accounts WHERE account_code=:code AND is_active=1 AND archived_at IS NULL');foreach($codes as $code){$q->execute(array(':code'=>$code));$id=$q->fetchColumn();if(!$id)throw new RuntimeException('حساب سیستمی '.$code.' پیدا نشد.');$out[$code]=(int)$id;}return$out;}
  private static function safeAdd(int $a,int $b):int {if($b>0&&$a>PHP_INT_MAX-$b)throw new OverflowException('مجموع مبالغ از ظرفیت عدد صحیح بیشتر است.');return$a+$b;}
  private static function mulDivRound(int $a,int $b,int $d):int {if($a<0||$b<0||$d<1||($b>0&&$a>intdiv(PHP_INT_MAX,$b)))throw new OverflowException('محاسبه بهای تمام‌شده خارج از ظرفیت عدد صحیح است.');$p=$a*$b;$q=intdiv($p,$d);$r=$p%$d;if($r>=intdiv($d,2)+($d%2))$q++;return$q;}

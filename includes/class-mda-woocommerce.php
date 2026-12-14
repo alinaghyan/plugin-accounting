@@ -33,7 +33,7 @@ final class MDA_WooCommerce {
   catch(Throwable $e){error_log('MaliDev Accounting gateway payment enqueue failed for order '.absint($orderId).': '.$e->getMessage());}
  }
  public static function queue_order($orderId): void {
-  try{$order=wc_get_order($orderId);if($order)MDA_Outbox_Service::enqueue_order($order);}
+  try{$order=wc_get_order($orderId);if($order){MDA_Outbox_Service::enqueue_order($order);MDA_Order_Adjustment_Service::flag_reactivation($order);}}
   catch(Throwable $e){error_log('MaliDev Accounting outbox enqueue failed for order '.absint($orderId).': '.$e->getMessage());}
  }
  public static function sync_stock($warehouseId=0): void {

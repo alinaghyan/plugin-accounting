@@ -59,7 +59,7 @@ final class MDA_Cheque_Service {
     if($kind==='issued'&&$before!=='registered')throw new RuntimeException('وضعیت چک صادره برای وصول معتبر نیست.');
     self::bank($db,$bank);
     if($kind==='received')$lines=array(array($bank,$amount,0,null,'وصول چک دریافتی'),array($holding,0,$amount,null,'خروج از چک‌های دریافتنی'));
-    else {$q=$db->prepare("SELECT COALESCE(SUM(j.debit_minor-j.credit_minor),0) FROM mda_journal_entries j JOIN mda_documents d ON d.id=j.document_id WHERE j.account_id=:bank AND d.currency_code=:currency AND d.document_status='posted'");$q->execute(array(':bank'=>$bank,':currency'=>$currency));if((int)$q->fetchColumn()<$amount)throw new RuntimeException('مانده حساب بانکی برای وصول چک صادره کافی نیست.');$lines=array(array($payableCheque,$amount,0,null,'تسویه چک پرداختنی'),array($bank,0,$amount,null,'برداشت بابت چک صادره'));}
+    else {$q=$db->prepare("SELECT COALESCE(SUM(j.debit_minor-j.credit_minor),0) FROM mda_journal_entries j JOIN mda_documents d ON d.id=j.document_id WHERE j.account_id=:bank AND d.currency_code=:currency AND d.document_status IN ('posted','voided')");$q->execute(array(':bank'=>$bank,':currency'=>$currency));if((int)$q->fetchColumn()<$amount)throw new RuntimeException('مانده حساب بانکی برای وصول چک صادره کافی نیست.');$lines=array(array($payableCheque,$amount,0,null,'تسویه چک پرداختنی'),array($bank,0,$amount,null,'برداشت بابت چک صادره'));}
     $doc=self::post($db,$c,'cheque_'.$kind.'_cleared',$date,$lines,'cheque-'.$id.'-clear-'.$key,'وصول چک شماره '.$c['cheque_number']);$after='cleared';
    }
    elseif($action==='bounce'){

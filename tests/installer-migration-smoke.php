@@ -18,7 +18,7 @@ MDA_Database::use_connection( $pdo );
 $migrations = glob( MDA_PATH . 'database/migrations/*.sql' );
 sort( $migrations, SORT_STRING );
 foreach ( $migrations as $file ) {
-	if ( '022-supplier-credit-notes-and-refunds.sql' === basename( $file ) ) {
+	if ( in_array( basename( $file ), array( '022-supplier-credit-notes-and-refunds.sql', '023-order-reinstatement-review.sql' ), true ) ) {
 		continue;
 	}
 	$sql = file_get_contents( $file );
@@ -35,9 +35,9 @@ $version->execute( array( ':version' => '21', ':now' => $now ) );
 MDA_Installer::migrate();
 
 $storedVersion = (int) $pdo->query( "SELECT setting_value FROM mda_settings WHERE setting_key='schema_version'" )->fetchColumn();
-mda_assert( 22 === MDA_Installer::SCHEMA_VERSION, 'Installer schema constant must be 22.' );
-mda_assert( 22 === $storedVersion, 'Existing schema 21 database was not upgraded to schema 22.' );
-mda_assert( 22 === (int) get_option( 'mda_schema_cache', 0 ), 'Cached schema version was not updated to 22.' );
+mda_assert( 23 === MDA_Installer::SCHEMA_VERSION, 'Installer schema constant must be 23.' );
+mda_assert( 23 === $storedVersion, 'Existing schema 21 database was not upgraded to schema 23.' );
+mda_assert( 23 === (int) get_option( 'mda_schema_cache', 0 ), 'Cached schema version was not updated to 23.' );
 
 $tables = $pdo->query( "SELECT name FROM sqlite_master WHERE type='table'" )->fetchAll( PDO::FETCH_COLUMN );
 foreach ( array( 'mda_supplier_credit_notes', 'mda_purchase_refunds' ) as $table ) {
@@ -56,6 +56,8 @@ foreach ( array(
 
 MDA_Installer::migrate();
 $storedVersionAfterRetry = (int) $pdo->query( "SELECT setting_value FROM mda_settings WHERE setting_key='schema_version'" )->fetchColumn();
-mda_assert( 22 === $storedVersionAfterRetry, 'Repeated migration changed the schema version unexpectedly.' );
+mda_assert( 23 === $storedVersionAfterRetry, 'Repeated migration changed the schema version unexpectedly.' );
 
-echo "OK: installer upgraded schema 21 to 22, created supplier credit/refund tables and append-only triggers, and remained idempotent.\n";
+$pdo->exec( "INSERT INTO mda_order_adjustments (order_id,adjustment_type,woo_refund_id,status,created_at) VALUES (1,'reinstate',1,'needs_review','$now')" );
+mda_assert( 1 === (int) $pdo->query( "SELECT COUNT(*) FROM mda_order_adjustments WHERE adjustment_type='reinstate'" )->fetchColumn(), 'Migration 023 must allow reinstate adjustments.' );
+echo "OK: installer upgraded schema 21 to 23 (023 reinstate adjustments), created supplier credit/refund tables and append-only triggers, and remained idempotent.\n";

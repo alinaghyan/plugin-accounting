@@ -58,7 +58,7 @@ final class MDA_Dashboard_Service {
 				$q = $db->prepare(
 					"SELECT COALESCE(SUM(e.debit_minor - e.credit_minor),0) FROM mda_journal_entries e
 					JOIN mda_accounts a ON a.id = e.account_id JOIN mda_documents d ON d.id = e.document_id
-					WHERE d.document_status = 'posted' AND a.account_code LIKE :p"
+					WHERE d.document_status IN ('posted','voided') AND a.account_code LIKE :p"
 				);
 				$q->execute( array( ':p' => $prefix . '%' ) );
 				return (int) $q->fetchColumn();

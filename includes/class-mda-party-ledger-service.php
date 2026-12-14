@@ -10,7 +10,7 @@ final class MDA_Party_Ledger_Service {
    COALESCE(SUM(j.debit_minor),0) AS debit_total,COALESCE(SUM(j.credit_minor),0) AS credit_total
    FROM mda_party_control_accounts m JOIN mda_accounts a ON a.id=m.account_id
    JOIN mda_journal_entries j ON j.account_id=a.id AND j.party_id IS NOT NULL
-   JOIN mda_documents d ON d.id=j.document_id AND d.document_status='posted'
+   JOIN mda_documents d ON d.id=j.document_id AND d.document_status IN ('posted','voided')
    JOIN mda_parties p ON p.id=j.party_id
    GROUP BY p.id,m.role_key,a.id ORDER BY p.display_name,m.role_key LIMIT ".max(1,min(1000,$limit));
   $rows=MDA_Database::connection()->query($sql)->fetchAll();
@@ -28,7 +28,7 @@ final class MDA_Party_Ledger_Service {
    JOIN mda_party_control_accounts m ON m.role_key=r.role_key JOIN mda_accounts a ON a.id=m.account_id
    WHERE p.id=:party AND p.archived_at IS NULL AND p.is_active=1");$q->execute(array(':role'=>$role,':party'=>$party_id));$party=$q->fetch();
   if(!$party)throw new RuntimeException('طرف‌حساب فعال با نقش انتخاب‌شده یا حساب کنترلی متناظر پیدا نشد.');
-  $base=" FROM mda_journal_entries j JOIN mda_documents d ON d.id=j.document_id WHERE j.party_id=:party AND j.account_id=:account AND d.document_status='posted'";
+  $base=" FROM mda_journal_entries j JOIN mda_documents d ON d.id=j.document_id WHERE j.party_id=:party AND j.account_id=:account AND d.document_status IN ('posted','voided')";
   $q=$pdo->prepare("SELECT COALESCE(SUM(j.debit_minor),0),COALESCE(SUM(j.credit_minor),0)".$base." AND d.document_date<:from");$q->execute(array(':party'=>$party_id,':account'=>$party['account_id'],':from'=>$from));$opening=$q->fetch(PDO::FETCH_NUM);
   $q=$pdo->prepare("SELECT d.document_date,d.document_number,d.document_type,d.description,j.entry_number,j.memo,j.debit_minor,j.credit_minor".$base." AND d.document_date BETWEEN :from AND :to ORDER BY d.document_date,d.id,j.entry_number");
   $q->execute(array(':party'=>$party_id,':account'=>$party['account_id'],':from'=>$from,':to'=>$to));$lines=$q->fetchAll();

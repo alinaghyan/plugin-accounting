@@ -59,6 +59,17 @@ mda_assert( 0 === $ar, 'customer receivable fully reversed' );
 $cogs = (int) $db->query( "SELECT SUM(e.debit_minor)-SUM(e.credit_minor) FROM mda_journal_entries e JOIN mda_accounts a ON a.id=e.account_id WHERE a.account_code='5100'" )->fetchColumn();
 mda_assert( 0 === $cogs, 'COGS fully reversed' );
 
+// Cancelled order reactivated in WooCommerce → flagged once for the accountant; a second cancel is its own cycle.
+$order = new class() { public function get_id() { return 8001; } };
+MDA_Order_Adjustment_Service::flag_reactivation( $order );
+MDA_Order_Adjustment_Service::flag_reactivation( $order );
+mda_assert( 1 === (int) $db->query( "SELECT COUNT(*) FROM mda_order_adjustments WHERE order_id=8001 AND adjustment_type='reinstate' AND status='needs_review'" )->fetchColumn(), 'reactivated order flagged once' );
+$r = MDA_Order_Adjustment_Service::process( array( 'order_id' => 8001, 'type' => 'cancel', 'refund_id' => 1, 'items' => array(), 'date' => '2026-11-16' ) );
+mda_assert( 'duplicate' !== $r['status'], 'second cancel cycle is not swallowed by the first' );
+$untouched = new class() { public function get_id() { return 4242; } };
+MDA_Order_Adjustment_Service::flag_reactivation( $untouched );
+mda_assert( 0 === (int) $db->query( "SELECT COUNT(*) FROM mda_order_adjustments WHERE order_id=4242" )->fetchColumn(), 'orders never cancelled are not flagged' );
+
 // Sale never posted → skipped.
 $r = MDA_Order_Adjustment_Service::process( array( 'order_id' => 9999, 'type' => 'cancel', 'refund_id' => 0, 'items' => array(), 'date' => '2026-11-16' ) );
 mda_assert( 'skipped' === $r['status'], 'cancel of unposted order skipped' );
