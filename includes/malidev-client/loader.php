@@ -13,7 +13,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-$GLOBALS['malidev_client_versions']['1.5.3'] = __DIR__ . '/class-malidev-client.php';
+$GLOBALS['malidev_client_versions']['1.5.4'] = __DIR__ . '/class-malidev-client.php';
 
 if ( ! function_exists( 'malidev_client_register' ) ) {
 	/**

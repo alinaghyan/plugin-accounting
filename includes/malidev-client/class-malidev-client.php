@@ -18,7 +18,7 @@ if ( class_exists( 'MaliDev_Client', false ) ) {
 }
 
 final class MaliDev_Client {
-	const VERSION = '1.5.3';
+	const VERSION = '1.5.4';
 	const SERVER  = 'https://malidev.ir';
 	// Ed25519 public key (base64) from malidev.ir → لایسنس MaliDev → تنظیمات.
 	const PUBLIC_KEY = 'jNwGZS+JJCxRU7py5V1QM6L8+9LWC4OWYDB9Zwa81cg=';
@@ -60,6 +60,15 @@ final class MaliDev_Client {
 		add_filter( 'plugins_api', array( __CLASS__, 'plugins_api' ), 10, 3 );
 		add_filter( 'plugin_row_meta', array( __CLASS__, 'row_meta' ), 10, 2 );
 		add_filter( 'upgrader_pre_download', array( __CLASS__, 'pre_download' ), 10, 3 );
+		// The adopted-products scan is cached for a day; drop it whenever files change so versions stay current.
+		foreach ( array( 'upgrader_process_complete', 'deleted_plugin', 'delete_theme', 'switch_theme' ) as $h ) {
+			add_action( $h, array( __CLASS__, 'forget_found' ) );
+		}
+	}
+
+	/** Forget the cached scan of installed MaliDev products (see adopt()). */
+	public static function forget_found() {
+		delete_site_transient( 'malidev_client_found' );
 	}
 
 	/**
@@ -75,6 +84,7 @@ final class MaliDev_Client {
 		'ktp'                    => 'plugin-tracking-post',
 		'smswt'                  => 'plugin-sms-woocamers-tracking',
 		'apple-shop'             => 'themplate-apple-shop',
+		'malidev-accounting'     => 'plugin-accounting',
 	);
 	const KNOWN_NAME = array(
 		'رهگیری سفارش، لوکیشن و پشتیبانی' => 'plugin-sms-woocamers-tracking',
@@ -86,6 +96,7 @@ final class MaliDev_Client {
 		'Rasad'                           => 'plugin-monitoring',
 		'پیشنهادگر محصولات'               => 'plugin-recommendation',
 		'قالب فروشگاهی سیب'               => 'themplate-apple-shop',
+		'MaliDev Accounting'              => 'plugin-accounting',
 	);
 
 	private static function known_slug( $td, $name ) {
@@ -831,21 +842,29 @@ final class MaliDev_Client {
 				'sslverify' => false, // Loopback only.
 			)
 		);
-		$code   = (int) wp_remote_retrieve_response_code( $health );
-		$broken = ! $res || is_wp_error( $res ) || is_wp_error( $health ) || $code >= 500 || false !== stripos( (string) wp_remote_retrieve_body( $health ), 'critical error' );
+		$code = (int) wp_remote_retrieve_response_code( $health );
+		// Many hosts block loopback requests: a request that never connects says nothing about the
+		// new code, so only a real answer (5xx / WordPress critical-error page) counts as broken.
+		$no_loopback = is_wp_error( $health );
+		$broken      = ! $res || is_wp_error( $res ) || ( ! $no_loopback && ( $code >= 500 || false !== stripos( (string) wp_remote_retrieve_body( $health ), 'critical error' ) ) );
+		$unverified  = ! $broken && $no_loopback;
 		global $wp_filesystem;
 		if ( $broken ) {
 			$wp_filesystem->delete( $dir, true );
 			wp_mkdir_p( $dir );
 			copy_dir( $backup, $dir );
 		}
-		$wp_filesystem->delete( $backup, true );
+		if ( ! $unverified ) {
+			$wp_filesystem->delete( $backup, true ); // Unverified: keep the backup a week for a manual restore (see heartbeat()).
+		}
 		delete_site_transient( self::UPD_CACHE );
+		self::forget_found();
 		$report(
 			$broken ? 'rolled_back' : 'done',
 			array(
 				'version' => $broken ? self::$products[ $slug ]['version'] : $version,
 				'http'    => $code,
+				'health'  => $broken ? 'broken' : ( $unverified ? 'unverified' : 'ok' ),
 				'error'   => is_wp_error( $res ) ? $res->get_error_message() : ( is_wp_error( $health ) ? $health->get_error_message() : '' ),
 			)
 		);
@@ -938,6 +957,21 @@ final class MaliDev_Client {
 			}
 		}
 		self::updates( true );
+		self::prune_backups();
+	}
+
+	/** Remove remote-update backups older than a week (kept only when the health check could not run). */
+	private static function prune_backups() {
+		foreach ( (array) glob( WP_CONTENT_DIR . '/upgrade/malidev-backup-*', GLOB_ONLYDIR ) as $d ) {
+			if ( preg_match( '/-(\d{9,})$/', (string) $d, $m ) && (int) $m[1] < time() - WEEK_IN_SECONDS ) {
+				if ( ! function_exists( 'WP_Filesystem' ) ) {
+					require_once ABSPATH . 'wp-admin/includes/file.php';
+				}
+				if ( WP_Filesystem() ) {
+					$GLOBALS['wp_filesystem']->delete( $d, true );
+				}
+			}
+		}
 	}
 
 	/* ---------- updates ---------- */
